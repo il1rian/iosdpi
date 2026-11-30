@@ -12,6 +12,7 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 headerSection
+                setupGuideLinkSection
                 controlSection
                 portsSection
                 strategySection
@@ -43,6 +44,16 @@ struct ContentView: View {
                 Spacer()
             }
             .padding(.vertical, 2)
+        }
+    }
+
+    private var setupGuideLinkSection: some View {
+        Section {
+            NavigationLink {
+                SetupGuideView(model: model)
+            } label: {
+                Label("Setup Guide", systemImage: "wifi")
+            }
         }
     }
 
@@ -162,11 +173,6 @@ struct ContentView: View {
                 StrategyTesterView(model: model)
             } label: {
                 Label("Strategy Tester", systemImage: "checkmark.seal")
-            }
-            NavigationLink {
-                SetupGuideView(model: model)
-            } label: {
-                Label("Setup Guide", systemImage: "wifi")
             }
         }
     }

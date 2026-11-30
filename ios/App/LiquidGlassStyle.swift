@@ -2,65 +2,41 @@ import SwiftUI
 
 /// A safe, compile-time gated Liquid Glass / Glass fallback styling system.
 /// - On iOS 26+ with Swift 6.2+: uses native `.glassEffect()`, `.buttonStyle(.glass)`, `GlassEffectContainer`
-/// - On iOS 16–25 / Xcode < 16.4: clean `.ultraThinMaterial` + specular border fallback
-/// - Never applies interactive glass to static cards; only to interactive controls.
+/// - On iOS 16–25 / Xcode < 16.4: clean native system backgrounds + subtle borders
+/// - Only applies Liquid Glass to the floating control bar (never on content cards)
 
-/// A glass card modifier with safe iOS 26/27 Liquid Glass support.
-struct LiquidGlassCard: ViewModifier {
+/// A clean card modifier - native backgrounds, no glass on content cards.
+struct CleanCard: ViewModifier {
     let cornerRadius: CGFloat
-    let interactive: Bool
-    let tint: Color?
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content
                 .background(
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .fill(.ultraThinMaterial)
+                        .fill(Color(.secondarySystemGroupedBackground))
                 )
-                .glassEffect(
-                    .regular.tint(tint ?? .clear).interactive(interactive),
-                    in: .rect(cornerRadius: cornerRadius)
-                )
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         } else {
             content
                 .background(
-                    ZStack {
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .fill(.ultraThinMaterial)
-                        // Specular hairline border for depth
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.35),
-                                        Color.white.opacity(0.15),
-                                        Color.clear,
-                                        Color.black.opacity(0.1)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.5
-                            )
-                    }
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(Color(.secondarySystemGroupedBackground))
                 )
-                .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 4)
-                .shadow(color: Color.black.opacity(0.04), radius: 1, x: 0, y: 1)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         }
     }
 }
 
-/// A glass button style with safe iOS 26/27 support.
-struct LiquidGlassButtonStyle: ButtonStyle {
-    let prominent: Bool
-    let cornerRadius: CGFloat
+/// A native button style - uses native .glass on iOS 26+, clean fallback otherwise.
+struct NativeGlassButtonStyle: ButtonStyle {
+    let tint: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline.weight(.semibold))
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 14)
             .frame(maxWidth: .infinity)
             .background(
                 Group {
@@ -68,28 +44,28 @@ struct LiquidGlassButtonStyle: ButtonStyle {
                         // Native iOS 26/27 glass button
                         Capsule()
                             .fill(.ultraThinMaterial)
-                            .glassEffect(.regular.tint(.accentColor).interactive(true), in: .capsule)
+                            .glassEffect(.regular.tint(tint ?? .accentColor).interactive(true), in: .capsule)
                     } else {
-                        // Fallback: ultraThinMaterial + specular border
-                        ZStack {
-                            Capsule().fill(.ultraThinMaterial)
-                            Capsule()
-                                .strokeBorder(
+                        // Clean fallback
+                        Capsule()
+                            .fill(Color(.tertiarySystemGroupedBackground))
+                            .overlay(
+                                Capsule().strokeBorder(
                                     LinearGradient(
                                         colors: [
-                                            Color.white.opacity(0.4),
-                                            Color.white.opacity(0.15),
+                                            Color.white.opacity(0.3),
+                                            Color.white.opacity(0.1),
                                             Color.clear,
-                                            Color.black.opacity(0.1)
+                                            Color.black.opacity(0.08)
                                         ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     ),
                                     lineWidth: 0.5
                                 )
-                        }
-                        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 3)
-                        .shadow(color: Color.black.opacity(0.04), radius: 1, x: 0, y: 1)
+                            )
+                            .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 3)
+                            .shadow(color: Color.black.opacity(0.03), radius: 1, x: 0, y: 1)
                     }
                 }
             )
@@ -99,29 +75,8 @@ struct LiquidGlassButtonStyle: ButtonStyle {
     }
 }
 
-/// Ambient backdrop gradient for depth behind Liquid Glass.
-struct AmbientBackdrop: View {
-    var body: some View {
-        LinearGradient(
-            colors: [
-                Color.accentColor.opacity(0.18),
-                Color.accentColor.opacity(0.12),
-                Color.accentColor.opacity(0.06),
-                Color.clear,
-                Color.clear,
-                Color.primary.opacity(0.02),
-                Color.primary.opacity(0.04)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-}
-
-/// A glass chip for presets / small interactive pills.
-struct LiquidGlassChip: ViewModifier {
+/// Native chip style for presets / toggles
+struct NativeChipStyle: ViewModifier {
     let selected: Bool
     let interactive: Bool
 
@@ -129,11 +84,10 @@ struct LiquidGlassChip: ViewModifier {
         content
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 10)
             .background(
                 Group {
                     if #available(iOS 26.0, *) {
-                        // Native iOS 26/27: use glassEffect with proper ShapeStyle
                         Capsule()
                             .fill(
                                 selected
@@ -142,30 +96,24 @@ struct LiquidGlassChip: ViewModifier {
                             )
                             .glassEffect(.regular.tint(selected ? .accentColor : .clear).interactive(interactive), in: .capsule)
                     } else {
-                        // Fallback: ultraThinMaterial + specular border
-                        ZStack {
-                            Capsule()
-                                .fill(
-                                    selected
-                                    ? AnyShapeStyle(Color.accentColor.opacity(0.18))
-                                    : AnyShapeStyle(.ultraThinMaterial)
-                                )
-                            Capsule()
-                                .strokeBorder(
+                        Capsule()
+                            .fill(selected ? Color.accentColor.opacity(0.15) : Color(.tertiarySystemGroupedBackground))
+                            .overlay(
+                                Capsule().strokeBorder(
                                     LinearGradient(
                                         colors: [
-                                            Color.white.opacity(selected ? 0.3 : 0.35),
-                                            Color.white.opacity(selected ? 0.15 : 0.15),
+                                            Color.white.opacity(selected ? 0.3 : 0.25),
+                                            Color.white.opacity(selected ? 0.1 : 0.1),
                                             Color.clear,
-                                            Color.black.opacity(0.08)
+                                            Color.black.opacity(0.06)
                                         ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     ),
                                     lineWidth: 0.5
                                 )
-                        }
-                        .shadow(color: Color.black.opacity(0.06), radius: 4, x: 0, y: 2)
+                            )
+                            .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
                     }
                 }
             )
@@ -174,22 +122,193 @@ struct LiquidGlassChip: ViewModifier {
 
 /// View extensions for clean usage
 extension View {
-    /// Apply Liquid Glass card styling
-    func iosdpiGlassCard(
-        cornerRadius: CGFloat = 16,
-        interactive: Bool = false,
-        tint: Color? = nil
-    ) -> some View {
-        modifier(LiquidGlassCard(cornerRadius: cornerRadius, interactive: interactive, tint: tint))
+    /// Apply clean native card styling (no glass on content)
+    func cleanCard(cornerRadius: CGFloat = 16) -> some View {
+        modifier(CleanCard(cornerRadius: cornerRadius))
     }
 
-    /// Apply Liquid Glass button style
-    func iosdpiGlassButton(prominent: Bool = true, cornerRadius: CGFloat = 12) -> some View {
-        buttonStyle(LiquidGlassButtonStyle(prominent: prominent, cornerRadius: cornerRadius))
+    /// Apply native glass button style
+    func nativeGlassButton(cornerRadius: CGFloat = 12, tint: Color? = nil) -> some View {
+        buttonStyle(NativeGlassButtonStyle(tint: tint))
     }
 
-    /// Apply Liquid Glass chip styling (for preset chips, toggles)
-    func iosdpiGlassChip(selected: Bool = false, interactive: Bool = true) -> some View {
-        modifier(LiquidGlassChip(selected: selected, interactive: interactive))
+    /// Apply native chip styling (for preset chips, toggles)
+    func nativeChip(selected: Bool = false, interactive: Bool = true) -> some View {
+        modifier(NativeChipStyle(selected: selected, interactive: interactive))
+    }
+}
+
+/// Floating bottom control bar with native Liquid Glass
+struct FloatingControlBar: View {
+    let isRunning: Bool
+    let onStart: () -> Void
+    let onStop: () -> Void
+    let onStrategyTest: () -> Void
+    let onSetupGuide: () -> Void
+    let isTransitioning: Bool
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            // Native iOS 26/27 Liquid Glass floating bar
+            HStack(spacing: 12) {
+                // Start/Stop button - prominent glass
+                Button(action: isRunning ? onStop : onStart) {
+                    Label(isRunning ? "Stop" : "Start",
+                          systemImage: isRunning ? "stop.fill" : "play.fill")
+                        .font(.headline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(isRunning ? .red : .accentColor)
+                .disabled(isRunning ? false : false)
+
+                // Quick action buttons - regular glass
+                Button(action: onStrategyTest) {
+                    Label("Test", systemImage: "checkmark.seal")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.glass)
+                .tint(.accentColor)
+
+                Button(action: onSetupGuide) {
+                    Label("Guide", systemImage: "wifi")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.glass)
+                .tint(.accentColor)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(
+                // Glass container for the whole bar
+                GlassEffectContainer(spacing: 12) {
+                    Rectangle()
+                        .fill(.clear)
+                }
+            )
+            .shadow(color: Color.black.opacity(0.15), radius: 20, x: 0, y: 8)
+            .shadow(color: Color.black.opacity(0.05), radius: 2, x: 0, y: 1)
+        } else {
+            // Fallback for iOS 16-25
+            HStack(spacing: 12) {
+                Button(action: isRunning ? onStop : onStart) {
+                    Label(isRunning ? "Stop" : "Start",
+                          systemImage: isRunning ? "stop.fill" : "play.fill")
+                        .font(.headline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isRunning ? .red : .accentColor)
+                .controlSize(.large)
+
+                Button(action: onStrategyTest) {
+                    Label("Test", systemImage: "checkmark.seal")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.accentColor)
+
+                Button(action: onSetupGuide) {
+                    Label("Guide", systemImage: "wifi")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.accentColor)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(
+                Color(.systemBackground)
+                    .shadow(color: Color.black.opacity(0.15), radius: 20, x: 0, y: -8)
+                    .shadow(color: Color.black.opacity(0.05), radius: 2, x: 0, y: -1)
+            )
+        }
+    }
+}
+
+/// Clean card for content sections
+struct CleanCard: ViewModifier {
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
+/// Native chip for presets
+struct NativeChipStyle: ViewModifier {
+    let selected: Bool
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                Group {
+                    if #available(iOS 26.0, *) {
+                        Capsule()
+                            .fill(
+                                selected
+                                ? AnyShapeStyle(Color.accentColor.opacity(0.25))
+                                : AnyShapeStyle(.ultraThinMaterial)
+                            )
+                            .glassEffect(.regular.tint(selected ? .accentColor : .clear).interactive(interactive), in: .capsule)
+                    } else {
+                        Capsule()
+                            .fill(selected ? Color.accentColor.opacity(0.15) : Color(.tertiarySystemGroupedBackground))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(selected ? 0.3 : 0.25),
+                                            Color.white.opacity(selected ? 0.1 : 0.1),
+                                            Color.clear,
+                                            Color.black.opacity(0.06)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.5
+                                )
+                            )
+                            .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
+                    }
+                }
+            )
+    }
+}
+
+/// View extensions for clean usage
+extension View {
+    /// Apply clean native card styling (no glass on content)
+    func cleanCard(cornerRadius: CGFloat = 16) -> some View {
+        modifier(CleanCard(cornerRadius: cornerRadius))
+    }
+
+    /// Apply native glass button style
+    func nativeGlassButton() -> some View {
+        buttonStyle(NativeGlassButtonStyle())
+    }
+
+    /// Apply native chip styling (for preset chips, toggles)
+    func nativeChip(selected: Bool = false, interactive: Bool = true) -> some View {
+        modifier(NativeChipStyle(selected: selected, interactive: interactive))
     }
 }

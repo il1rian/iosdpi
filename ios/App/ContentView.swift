@@ -11,22 +11,40 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AmbientBackdrop()
-                Form {
-                    headerSection
-                    setupGuideLinkSection
-                    controlSection
-                    portsSection
-                    strategySection
-                    statsSection
-                    keepAliveSection
-                    toolsSection
-                    logSection
+                // Clean native background - no ambient backdrop, no glass
+                Color(.systemGroupedBackground)
+                    .ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    // Main scrollable content - clean native Form
+                    Form {
+                        headerSection
+                        setupGuideLinkSection
+                        portsSection
+                        strategySection
+                        statsSection
+                        keepAliveSection
+                        toolsSection
+                        logSection
+                    }
+                    .scrollContentBackground(.hidden) // Let native background show
+                    .background(Color(.systemGroupedBackground))
                 }
-                .navigationTitle("iosdpi")
-                .sheet(isPresented: $showingCustomTuning) {
-                    CustomTuningView(model: model)
-                }
+            }
+            .navigationTitle("iosdpi")
+            .sheet(isPresented: $showingCustomTuning) {
+                CustomTuningView(model: model)
+            }
+            // Floating bottom control bar with native Liquid Glass
+            .safeAreaInset(edge: .bottom) {
+                FloatingControlBar(
+                    isRunning: model.isRunning,
+                    onStart: { model.start() },
+                    onStop: { model.stop() },
+                    onStrategyTest: { model.runStrategyTests(urls: ["https://example.com"], presets: [.tlsRecordSplit, .ttlDisorderFast, .tcpSplit, .tlsTcpSplit]) },
+                    onSetupGuide: { /* Navigate to setup guide */ },
+                    isTransitioning: model.isTransitioning
+                )
             }
         }
     }
@@ -48,7 +66,7 @@ struct ContentView: View {
             }
             .padding(.vertical, 2)
         }
-        .iosdpiGlassCard(cornerRadius: 18)
+        .cleanCard(cornerRadius: 18)
     }
 
     private var setupGuideLinkSection: some View {
@@ -59,30 +77,10 @@ struct ContentView: View {
                 Label("Setup Guide", systemImage: "wifi")
             }
         }
+        .cleanCard(cornerRadius: 16)
     }
 
-    private var controlSection: some View {
-        Section {
-            Button {
-                if model.isRunning {
-                    model.stop()
-                } else {
-                    model.start()
-                }
-            } label: {
-                HStack {
-                    Spacer()
-                    Label(model.isRunning ? "Stop" : "Start",
-                          systemImage: model.isRunning ? "stop.fill" : "play.fill")
-                        .font(.headline)
-                    Spacer()
-                }
-            }
-            .iosdpiGlassButton(prominent: true)
-            .tint(model.isRunning ? .red : .accentColor)
-            .disabled(model.isTransitioning)
-        }
-    }
+    // Control section removed - now in floating bottom bar
 
     private var portsSection: some View {
         Section {
@@ -94,12 +92,12 @@ struct ContentView: View {
         } footer: {
             Text("All listeners bind to 127.0.0.1 only.")
         }
-        .iosdpiGlassCard(cornerRadius: 16)
+        .cleanCard(cornerRadius: 16)
     }
 
     private var strategySection: some View {
         Section {
-            // Preset selector with glass chip styling
+            // Preset selector with native chip styling
             VStack(spacing: 8) {
                 ForEach(Preset.allCases) { preset in
                     Button {
@@ -117,7 +115,7 @@ struct ContentView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                     }
-                    .iosdpiGlassChip(selected: model.selectedPreset == preset)
+                    .nativeChip(selected: model.selectedPreset == preset)
                 }
             }
             .padding(.vertical, 4)
@@ -134,12 +132,13 @@ struct ContentView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .iosdpiGlassCard(cornerRadius: 14, interactive: true)
+            .cleanCard(cornerRadius: 14)
         } header: {
             Text("Strategy")
         } footer: {
             Text("Preset changes are applied to the running engine immediately. Saving custom tuning restarts it so listener ports can change.")
         }
+        .cleanCard(cornerRadius: 16)
     }
 
     private var statsSection: some View {
@@ -167,7 +166,7 @@ struct ContentView: View {
             }
             .padding(.vertical, 4)
         }
-        .iosdpiGlassCard(cornerRadius: 16)
+        .cleanCard(cornerRadius: 16)
     }
 
     private var keepAliveSection: some View {
@@ -186,7 +185,7 @@ struct ContentView: View {
         } footer: {
             Text("Plays a silent audio loop so iOS keeps the proxy alive while you use another app. It mixes with your music and never ducks it. This is a sideloading convenience — App Store review would reject it — and it can be switched off at any time.")
         }
-        .iosdpiGlassCard(cornerRadius: 16)
+        .cleanCard(cornerRadius: 16)
     }
 
     private var toolsSection: some View {
@@ -197,7 +196,7 @@ struct ContentView: View {
                 Label("Strategy Tester", systemImage: "checkmark.seal")
             }
         }
-        .iosdpiGlassCard(cornerRadius: 16)
+        .cleanCard(cornerRadius: 16)
     }
 
     private var logSection: some View {
@@ -218,6 +217,7 @@ struct ContentView: View {
                 }
             }
         }
+        .cleanCard(cornerRadius: 16)
     }
 
     private static func humanBytes(_ value: UInt64) -> String {

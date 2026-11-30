@@ -30,10 +30,16 @@ final class AppModel: ObservableObject {
     @Published var isTransitioning = false
     @Published var statusText = "Stopped"
     
-    /// Listener ports. Persisted via @AppStorage; validated to 1024–65535 and distinct.
-    @AppStorage("httpPort") var httpPort: UInt16 = 8080
-    @AppStorage("socksPort") var socksPort: UInt16 = 1080
-    @AppStorage("pacPort") var pacPort: UInt16 = 8081
+    /// Listener ports. Persisted via UserDefaults; validated to 1024–65535 and distinct.
+    @Published var httpPort: UInt16 = 8080 {
+        didSet { savePortsToDefaults() }
+    }
+    @Published var socksPort: UInt16 = 1080 {
+        didSet { savePortsToDefaults() }
+    }
+    @Published var pacPort: UInt16 = 8081 {
+        didSet { savePortsToDefaults() }
+    }
     @Published var stats = dpi_stats_t()
     @Published var logs: [String] = []
     @Published var selectedPreset: Preset = .tlsTcpSplit
@@ -101,7 +107,8 @@ final class AppModel: ObservableObject {
     }
 
     init() {
-        // @AppStorage automatically loads persisted values (or defaults on first launch).
+        // Load persisted ports from UserDefaults, or use defaults if unset/invalid.
+        loadPortsFromDefaults()
         // Validate and correct if needed (e.g., first launch with invalid stored values).
         validatePorts()
 
@@ -111,6 +118,40 @@ final class AppModel: ObservableObject {
 
         applyPreset(.tlsTcpSplit)
         statusText = "Stopped"
+    }
+    
+    /// Load ports from UserDefaults. If unset or invalid, fall back to defaults.
+    private func loadPortsFromDefaults() {
+        let defaults = UserDefaults.standard
+        
+        if let http = defaults.object(forKey: "httpPort") as? UInt16,
+           http >= 1024 && http <= 65535 {
+            httpPort = http
+        } else {
+            httpPort = 8080
+        }
+        
+        if let socks = defaults.object(forKey: "socksPort") as? UInt16,
+           socks >= 1024 && socks <= 65535 {
+            socksPort = socks
+        } else {
+            socksPort = 1080
+        }
+        
+        if let pac = defaults.object(forKey: "pacPort") as? UInt16,
+           pac >= 1024 && pac <= 65535 {
+            pacPort = pac
+        } else {
+            pacPort = 8081
+        }
+    }
+    
+    /// Save ports to UserDefaults.
+    private func savePortsToDefaults() {
+        let defaults = UserDefaults.standard
+        defaults.set(httpPort, forKey: "httpPort")
+        defaults.set(socksPort, forKey: "socksPort")
+        defaults.set(pacPort, forKey: "pacPort")
     }
     
     /// Ensure ports are in valid range and distinct. Corrects and persists if needed.
@@ -127,6 +168,8 @@ final class AppModel: ObservableObject {
             socksPort = 1080
             pacPort = 8081
         }
+        // Persist corrected values
+        savePortsToDefaults()
     }
 
     deinit {
@@ -341,11 +384,15 @@ final class AppModel: ObservableObject {
     private func startPolling() {
         stopPolling()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.refreshStats()
+            Task { @MainActor [weak self] in
+                self?.refreshStats()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
-        refreshStats()
+        Task { @MainActor [weak self] in
+            self?.refreshStats()
+        }
     }
 
     private func stopPolling() {

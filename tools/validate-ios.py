@@ -247,7 +247,7 @@ require("build-ios-ipa" in jobs, "build-ios-ipa job exists")
 test_job = jobs.get("test-darwin-core", {}) or {}
 build_job = jobs.get("build-ios-ipa", {}) or {}
 require(test_job.get("runs-on") == "macos-15", "core tests run on macos-15")
-require(build_job.get("runs-on") == "macos-15", "IPA build runs on macos-15")
+require(build_job.get("runs-on") == "xcode-27", "IPA build runs on xcode-27")
 require(build_job.get("needs") == "test-darwin-core", "IPA build needs the core tests")
 
 test_runs = "\n".join(flatten_run_steps(test_job))

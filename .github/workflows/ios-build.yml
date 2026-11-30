@@ -1,7 +1,7 @@
 name: ios-build
 
-# Runner note: macos-15 is the current GitHub-hosted image with Xcode 16.
-# If that image is retired, bump `runs-on` (for example to macos-26) and keep
+# Runner note: xcode-27 is the GitHub-hosted runner with Xcode 27 / iOS 27 SDK.
+# If that runner is retired, bump `runs-on` to the next macOS image and keep
 # the newest stable Xcode selected by the image. The build is unsigned on
 # purpose: Sideloadly / AltStore re-sign the IPA on the user's machine.
 
@@ -31,21 +31,19 @@ jobs:
         run: make clean && make asan EXTRA_DEFS=-DDPI_FORCE_POLL
 
   build-ios-ipa:
-    name: Build unsigned iOS IPA
-    runs-on: macos-15
+    name: Build unsigned iOS IPA (Xcode 27 / iOS 27 SDK)
+    runs-on: xcode-27
     needs: test-darwin-core
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Select Xcode 26 if available
+      - name: Ensure Xcode 27 is selected
         run: |
-          if ls /Applications/Xcode_26*.app 1> /dev/null 2>&1; then
-            XCODE_26=$(ls -d /Applications/Xcode_26*.app | head -1)
-            echo "Found Xcode 26: $XCODE_26"
-            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          if ls /Applications/Xcode_27*.app 1> /dev/null 2>&1; then
+            XCODE_27=$(ls -d /Applications/Xcode_27*.app | head -1)
+            echo "Found Xcode 27: $XCODE_27"
+            sudo xcode-select -s "$XCODE_27/Contents/Developer"
           else
-            echo "Xcode 26 not found, using default Xcode"
+            echo "Xcode 27 not found as separate app, using runner default (should be Xcode 27 on xcode-27 runner)"
           fi
       - name: Print Xcode and SDK versions
         run: |

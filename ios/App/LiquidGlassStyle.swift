@@ -5,7 +5,7 @@ import SwiftUI
 /// - On iOS 16–25 / Xcode < 16.4: clean `.ultraThinMaterial` + specular border fallback
 /// - Never applies interactive glass to static cards; only to interactive controls.
 
-/// A glass card modifier with safe iOS 26 Liquid Glass support.
+/// A glass card modifier with safe iOS 26/27 Liquid Glass support.
 struct LiquidGlassCard: ViewModifier {
     let cornerRadius: CGFloat
     let interactive: Bool
@@ -51,7 +51,7 @@ struct LiquidGlassCard: ViewModifier {
     }
 }
 
-/// A glass button style with safe iOS 26 support.
+/// A glass button style with safe iOS 26/27 support.
 struct LiquidGlassButtonStyle: ButtonStyle {
     let prominent: Bool
     let cornerRadius: CGFloat
@@ -65,7 +65,7 @@ struct LiquidGlassButtonStyle: ButtonStyle {
             .background(
                 Group {
                     if #available(iOS 26.0, *) {
-                        // Native iOS 26 glass button
+                        // Native iOS 26/27 glass button
                         Capsule()
                             .fill(.ultraThinMaterial)
                             .glassEffect(.regular.tint(.accentColor).interactive(true), in: .capsule)
@@ -133,10 +133,16 @@ struct LiquidGlassChip: ViewModifier {
             .background(
                 Group {
                     if #available(iOS 26.0, *) {
+                        // Native iOS 26/27: use glassEffect with proper ShapeStyle
                         Capsule()
-                            .fill(selected ? Color.accentColor.opacity(0.25) : .ultraThinMaterial)
+                            .fill(
+                                selected
+                                ? AnyShapeStyle(Color.accentColor.opacity(0.25))
+                                : AnyShapeStyle(.ultraThinMaterial)
+                            )
                             .glassEffect(.regular.tint(selected ? .accentColor : .clear).interactive(interactive), in: .capsule)
                     } else {
+                        // Fallback: ultraThinMaterial + specular border
                         ZStack {
                             Capsule()
                                 .fill(selected ? Color.accentColor.opacity(0.18) : .ultraThinMaterial)

@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct ByeDPIApp: App {
+struct iosdpiApp: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {

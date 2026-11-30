@@ -20,7 +20,7 @@ struct ContentView: View {
                 toolsSection
                 logSection
             }
-            .navigationTitle("ByeDPI")
+            .navigationTitle("iosdpi")
             .sheet(isPresented: $showingCustomTuning) {
                 CustomTuningView(model: model)
             }
@@ -34,7 +34,7 @@ struct ContentView: View {
                     .fill(model.isRunning ? Color.green : Color.gray)
                     .frame(width: 10, height: 10)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("ByeDPI")
+                    Text("iosdpi")
                         .font(.title2.bold())
                     Text("\(model.versionText) · \(model.statusText)")
                         .font(.footnote)

@@ -614,7 +614,7 @@ static void http_handle_request(struct http_conn *c) {
     if (c->req.is_connect) {
         static const char k_ok[] =
             "HTTP/1.1 200 Connection Established\r\n"
-            "Proxy-Agent: ByeDPI-iOS\r\n\r\n";
+            "Proxy-Agent: iosdpi\r\n\r\n";
 
         rc = http_capture_prebuf(c, c->req.header_len);
         if (rc != 0) {

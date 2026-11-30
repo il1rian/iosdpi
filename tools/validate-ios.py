@@ -83,23 +83,23 @@ else:
         fail(f"project.yml does not parse: {exc}")
         project = {}
 
-require(project.get("name") == "ByeDPI-iOS", "project name is ByeDPI-iOS")
+require(project.get("name") == "iosdpi", "project name is iosdpi")
 
 options = project.get("options", {}) or {}
 deployment = (options.get("deploymentTarget", {}) or {}).get("iOS")
 require(str(deployment) == "16.0", "deployment target is iOS 16.0")
 
 targets = project.get("targets", {}) or {}
-require("ByeDPI-iOS" in targets, "app target ByeDPI-iOS exists")
+require("iosdpi" in targets, "app target iosdpi exists")
 require(len(targets) == 1, "only the app target is active (optional tunnel stays commented out)")
 
-target = targets.get("ByeDPI-iOS", {}) or {}
+target = targets.get("iosdpi", {}) or {}
 require(target.get("type") == "application", "app target type is application")
 require(target.get("platform") == "iOS", "app target platform is iOS")
 require("info" not in target, "target uses the standalone Info.plist (no info.properties block)")
 
 schemes = project.get("schemes", {}) or {}
-require("ByeDPI-iOS" in schemes, "scheme ByeDPI-iOS exists")
+require("iosdpi" in schemes, "scheme iosdpi exists")
 require(len(schemes) == 1, "only the default scheme is active")
 
 # Sources paths resolve relative to ios/.
@@ -133,7 +133,7 @@ else:
     fail("INFOPLIST_FILE is not set")
 
 require(base.get("GENERATE_INFOPLIST_FILE") is False, "GENERATE_INFOPLIST_FILE is NO")
-require(base.get("PRODUCT_BUNDLE_IDENTIFIER") == "com.iosdpi.byedpi", "bundle id is com.iosdpi.byedpi")
+require(base.get("PRODUCT_BUNDLE_IDENTIFIER") == "com.iosdpi.app", "bundle id is com.iosdpi.app")
 require(str(base.get("IPHONEOS_DEPLOYMENT_TARGET")) == "16.0", "target deployment target is 16.0")
 require(base.get("CODE_SIGNING_ALLOWED") is False, "target is configured for unsigned builds")
 require(base.get("SUPPORTS_MACCATALYST") is False, "Mac Catalyst is disabled")
@@ -171,7 +171,7 @@ else:
         fail(f"Info.plist does not parse: {exc}")
 
 expected_strings = {
-    "CFBundleDisplayName": "ByeDPI",
+    "CFBundleDisplayName": "iosdpi",
     "CFBundleIdentifier": "$(PRODUCT_BUNDLE_IDENTIFIER)",
     "CFBundleExecutable": "$(EXECUTABLE_NAME)",
     "CFBundlePackageType": "APPL",
@@ -258,7 +258,7 @@ require("clang --version" in test_runs, "core job prints the toolchain")
 build_runs = "\n".join(flatten_run_steps(build_job))
 require("brew install xcodegen" in build_runs, "build job installs XcodeGen")
 require("xcodegen generate" in build_runs, "build job generates the project")
-require("xcodebuild" in build_runs and "-scheme ByeDPI-iOS" in build_runs, "build job builds the ByeDPI-iOS scheme")
+require("xcodebuild" in build_runs and "-scheme iosdpi" in build_runs, "build job builds the iosdpi scheme")
 require("CODE_SIGNING_ALLOWED=NO" in build_runs, "build job disables signing")
 require("zip -qry" in build_runs, "build job zips a Payload directory")
 require("shasum -a 256" in build_runs, "build job writes a SHA-256 checksum")
@@ -272,11 +272,11 @@ upload_steps = [
 require(bool(upload_steps), "build job uploads an artifact")
 if upload_steps:
     with_block = upload_steps[0].get("with", {}) or {}
-    require(with_block.get("name") == "ByeDPI-iOS-unsigned-ipa", "artifact name is ByeDPI-iOS-unsigned-ipa")
+    require(with_block.get("name") == "iosdpi-unsigned", "artifact name is iosdpi-unsigned")
     require(with_block.get("if-no-files-found") == "error", "artifact upload fails when empty")
     artifact_paths = str(with_block.get("path", ""))
-    require("ios/ByeDPI-iOS-unsigned.ipa" in artifact_paths, "artifact includes the IPA")
-    require("ios/ByeDPI-iOS-unsigned.ipa.sha256" in artifact_paths, "artifact includes the checksum")
+    require("ios/iosdpi-unsigned.ipa" in artifact_paths, "artifact includes the IPA")
+    require("ios/iosdpi-unsigned.ipa.sha256" in artifact_paths, "artifact includes the checksum")
 
 # ---------------------------------------------------------------------------
 # 5. Swift -> C symbol check

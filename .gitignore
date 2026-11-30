@@ -1,7 +1,7 @@
 build/
 core/build/
 ios/build/
-ios/ByeDPI-iOS.xcodeproj/
+ios/iosdpi.xcodeproj/
 DerivedData/
 *.ipa
 *.xcuserstate

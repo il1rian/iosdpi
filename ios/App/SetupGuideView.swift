@@ -11,7 +11,7 @@ struct SetupGuideView: View {
                 StepRow(number: 2, text: "Tap Configure Proxy, then Manual.")
                 StepRow(number: 3, text: "Set Server to 127.0.0.1 and Port to \(model.httpPort).")
                 StepRow(number: 4, text: "Or choose Automatic and enter the PAC URL below.")
-                StepRow(number: 5, text: "Return to ByeDPI and tap Start. Keep the app in the foreground, or turn on Background keep-alive.")
+                StepRow(number: 5, text: "Return to iosdpi and tap Start. Keep the app in the foreground, or turn on Background keep-alive.")
                 StepRow(number: 6, text: "Open https://example.com to verify, then run the in-app Strategy Tester.")
             } header: {
                 Text("Wi-Fi proxy setup")
@@ -49,7 +49,7 @@ struct SetupGuideView: View {
                         .font(.footnote)
                 }
                 DisclosureGroup("Port already in use") {
-                    Text("Another app, or a previous instance of ByeDPI, is holding the port. Stop it, then open Custom tuning, change the HTTP, SOCKS5 and PAC ports, and tap Save. Saving restarts the engine so the new listeners bind.")
+                    Text("Another app, or a previous instance of iosdpi, is holding the port. Stop it, then open Custom tuning, change the HTTP, SOCKS5 and PAC ports, and tap Save. Saving restarts the engine so the new listeners bind.")
                         .font(.footnote)
                 }
                 DisclosureGroup("Cellular traffic is not proxied") {

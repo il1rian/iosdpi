@@ -45,23 +45,23 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-          xcodebuild -project ByeDPI-iOS.xcodeproj -scheme ByeDPI-iOS -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
+          xcodebuild -project iosdpi.xcodeproj -scheme iosdpi -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
       - name: Package unsigned IPA
         working-directory: ios
         run: |
           set -euo pipefail
-          APP="build/Build/Products/Release-iphoneos/ByeDPI-iOS.app"
+          APP="build/Build/Products/Release-iphoneos/iosdpi.app"
           test -d "$APP"
-          rm -rf Payload ByeDPI-iOS-unsigned.ipa
+          rm -rf Payload iosdpi-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry ByeDPI-iOS-unsigned.ipa Payload
-          shasum -a 256 ByeDPI-iOS-unsigned.ipa | tee ByeDPI-iOS-unsigned.ipa.sha256
+          zip -qry iosdpi-unsigned.ipa Payload
+          shasum -a 256 iosdpi-unsigned.ipa | tee iosdpi-unsigned.ipa.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: ByeDPI-iOS-unsigned-ipa
+          name: iosdpi-unsigned
           path: |
-            ios/ByeDPI-iOS-unsigned.ipa
-            ios/ByeDPI-iOS-unsigned.ipa.sha256
+            ios/iosdpi-unsigned.ipa
+            ios/iosdpi-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 30

@@ -1,11 +1,11 @@
-# XcodeGen spec for the ByeDPI iOS app.
+# XcodeGen spec for the iosdpi iOS app.
 #
 # Generate with:  cd ios && xcodegen generate
 #
 # The default app target is deliberately self-contained: no entitlements, no
 # NetworkExtension, no App Groups. That keeps free-Apple-ID sideloading
 # (Sideloadly / AltStore / SideStore) working with a plain unsigned .ipa.
-name: ByeDPI-iOS
+name: iosdpi
 
 options:
   bundleIdPrefix: com.iosdpi
@@ -25,7 +25,7 @@ settings:
     GCC_C_LANGUAGE_STANDARD: c11
 
 targets:
-  ByeDPI-iOS:
+  iosdpi:
     type: application
     platform: iOS
     sources:
@@ -33,12 +33,12 @@ targets:
       - path: App
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.iosdpi.byedpi
-        PRODUCT_NAME: ByeDPI-iOS
+        PRODUCT_BUNDLE_IDENTIFIER: com.iosdpi.app
+        PRODUCT_NAME: iosdpi
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        SWIFT_OBJC_BRIDGING_HEADER: Bridging/ByeDPI-Bridging-Header.h
+        SWIFT_OBJC_BRIDGING_HEADER: Bridging/iosdpi-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - $(SRCROOT)/../core/include
           - $(SRCROOT)/../core/src
@@ -53,10 +53,10 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: NO
 
 schemes:
-  ByeDPI-iOS:
+  iosdpi:
     build:
       targets:
-        ByeDPI-iOS: all
+        iosdpi: all
     run:
       config: Debug
     archive:
@@ -66,7 +66,7 @@ schemes:
 # OPTIONAL - Network Extension (Packet Tunnel) target.
 #
 # Everything below is intentionally commented out. It is NOT part of the
-# default project or the ByeDPI-iOS scheme and no Tunnel sources exist.
+# default project or the iosdpi scheme and no Tunnel sources exist.
 #
 # Requirements if you ever enable it:
 #   * A PAID Apple Developer account (free Apple IDs cannot sign Network
@@ -77,30 +77,30 @@ schemes:
 #   * Sideloading tools will not work; use Xcode with your team.
 #
 # targets:
-#   ByeDPI-iOS-Tunnel:
+#   iosdpi-Tunnel:
 #     type: app-extension
 #     platform: iOS
 #     sources:
 #       - path: Tunnel
 #     settings:
 #       base:
-#         PRODUCT_BUNDLE_IDENTIFIER: com.iosdpi.byedpi.tunnel
-#         PRODUCT_NAME: ByeDPI-iOS-Tunnel
+#         PRODUCT_BUNDLE_IDENTIFIER: com.iosdpi.app.tunnel
+#         PRODUCT_NAME: iosdpi-Tunnel
 #         INFOPLIST_FILE: Tunnel/Info.plist
-#         CODE_SIGN_ENTITLEMENTS: Tunnel/ByeDPI-Tunnel.entitlements
-#         SWIFT_OBJC_BRIDGING_HEADER: Bridging/ByeDPI-Bridging-Header.h
+#         CODE_SIGN_ENTITLEMENTS: Tunnel/iosdpi-Tunnel.entitlements
+#         SWIFT_OBJC_BRIDGING_HEADER: Bridging/iosdpi-Bridging-Header.h
 #         HEADER_SEARCH_PATHS:
 #           - $(SRCROOT)/../core/include
 #           - $(SRCROOT)/../core/src
 #         SKIP_INSTALL: YES
 #     dependencies:
-#       - target: ByeDPI-iOS
+#       - target: iosdpi
 #
 # schemes:
-#   ByeDPI-iOS-Tunnel:
+#   iosdpi-Tunnel:
 #     build:
 #       targets:
-#         ByeDPI-iOS-Tunnel: all
+#         iosdpi-Tunnel: all
 #     run:
 #       config: Debug
 # ---------------------------------------------------------------------------

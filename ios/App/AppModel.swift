@@ -198,7 +198,7 @@ final class AppModel: ObservableObject {
 
     var testerResultsText: String {
         var lines = [
-            "ByeDPI strategy tester",
+            "iosdpi strategy tester",
             "preset\turl\tresult\tlatency_ms\terror"
         ]
         for result in testerResults {

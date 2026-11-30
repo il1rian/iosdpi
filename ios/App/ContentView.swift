@@ -45,13 +45,15 @@ struct ContentView: View {
                     isRunning: model.isRunning,
                     onStart: { model.start() },
                     onStop: { model.stop() },
-                    onStrategyTest: { model.runStrategyTests(urls: ["https://example.com"], presets: [.tlsRecordSplit, .ttlDisorderFast, .tlsTcpSplit, .aggressive]) },
+                    onStrategyTest: { showingStrategyTester = true },
                     onSetupGuide: { showingSetupGuide = true },
                     isTransitioning: model.isTransitioning
                 )
             }
         }
     }
+    
+    @State private var showingStrategyTester = false
 
     private var headerSection: some View {
         Section {
@@ -70,7 +72,6 @@ struct ContentView: View {
             }
             .padding(.vertical, 2)
         }
-        // No cleanCard on header - keep header clean
     }
 
     private var setupGuideLinkSection: some View {
@@ -81,7 +82,6 @@ struct ContentView: View {
                 Label("Setup Guide", systemImage: "wifi")
             }
         }
-        // No cleanCard on link section - keep clean
     }
 
     // Control section removed - now in floating bottom bar
@@ -96,36 +96,29 @@ struct ContentView: View {
         } footer: {
             Text("All listeners bind to 127.0.0.1 only.")
         }
-        .cleanCard(cornerRadius: 16)
     }
 
     private var strategySection: some View {
         Section {
-            // Preset selector with native chip styling
-            VStack(spacing: 8) {
-                ForEach(Preset.allCases) { preset in
-                    Button {
-                        model.applyPreset(preset)
-                    } label: {
-                        HStack {
-                            Text(preset.displayName)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(model.selectedPreset == preset ? .white : .primary)
-                            Spacer()
-                            if model.selectedPreset == preset {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.white)
-                            }
+            // Preset selector with clean native Form rows
+            ForEach(Preset.allCases) { preset in
+                Button {
+                    model.applyPreset(preset)
+                } label: {
+                    HStack {
+                        Text(preset.displayName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if model.selectedPreset == preset {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
-                    .nativeChip(selected: model.selectedPreset == preset)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.vertical, 4)
 
             Button {
                 showingCustomTuning = true
@@ -136,16 +129,13 @@ struct ContentView: View {
                     Image(systemName: "slider.horizontal.3")
                         .foregroundColor(.secondary)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .foregroundStyle(.primary)
             }
-            .cleanCard(cornerRadius: 14)
         } header: {
             Text("Strategy")
         } footer: {
             Text("Preset changes are applied to the running engine immediately. Saving custom tuning restarts it so listener ports can change.")
         }
-        // No cleanCard on strategy section header/footer - keep clean
     }
 
     private var statsSection: some View {
@@ -173,7 +163,6 @@ struct ContentView: View {
             }
             .padding(.vertical, 4)
         }
-        .cleanCard(cornerRadius: 16)
     }
 
     private var keepAliveSection: some View {
@@ -192,7 +181,6 @@ struct ContentView: View {
         } footer: {
             Text("Plays a silent audio loop so iOS keeps the proxy alive while you use another app. It mixes with your music and never ducks it. This is a sideloading convenience — App Store review would reject it — and it can be switched off at any time.")
         }
-        .cleanCard(cornerRadius: 16)
     }
 
     private var toolsSection: some View {
@@ -203,7 +191,6 @@ struct ContentView: View {
                 Label("Strategy Tester", systemImage: "checkmark.seal")
             }
         }
-        .cleanCard(cornerRadius: 16)
     }
 
     private var logSection: some View {
@@ -224,7 +211,6 @@ struct ContentView: View {
                 }
             }
         }
-        .cleanCard(cornerRadius: 16)
     }
 
     private static func humanBytes(_ value: UInt64) -> String {

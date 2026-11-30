@@ -32,17 +32,21 @@ final class AppModel: ObservableObject {
     
     /// Listener ports. Persisted via UserDefaults; validated to 1024–65535 and distinct.
     @Published var httpPort: UInt16 = 8080 {
-        didSet { savePortsToDefaults() }
+        didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
     @Published var socksPort: UInt16 = 1080 {
-        didSet { savePortsToDefaults() }
+        didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
     @Published var pacPort: UInt16 = 8081 {
-        didSet { savePortsToDefaults() }
+        didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
     @Published var stats = dpi_stats_t()
     @Published var logs: [String] = []
     @Published var selectedPreset: Preset = .tlsTcpSplit
+    
+    /// Guards UserDefaults writes during initialization so loading persisted ports
+    /// doesn't trigger `didSet` -> `savePortsToDefaults()` and overwrite other keys.
+    private var isLoadingDefaults = false
 
     // MARK: - Tuning (mirrored from the C config)
 
@@ -122,6 +126,9 @@ final class AppModel: ObservableObject {
     
     /// Load ports from UserDefaults. If unset or invalid, fall back to defaults.
     private func loadPortsFromDefaults() {
+        isLoadingDefaults = true
+        defer { isLoadingDefaults = false }
+        
         let defaults = UserDefaults.standard
         
         if let http = defaults.object(forKey: "httpPort") as? UInt16,

@@ -98,7 +98,10 @@ static size_t pac_build_body(const dpi_config_t *cfg, char *body, size_t cap) {
     if (pac_append(body, cap, &used,
                    "function FindProxyForURL(url, host) {\n"
                    "  if (isPlainHostName(host) || shExpMatch(host, \"127.*\") "
-                   "|| shExpMatch(host, \"localhost\")) return \"DIRECT\";\n") != 0) {
+                   "|| shExpMatch(host, \"localhost\")\n"
+                   "      || isInNet(host, \"192.168.0.0\", \"255.255.0.0\")\n"
+                   "      || isInNet(host, \"10.0.0.0\", \"255.0.0.0\")\n"
+                   "      || shExpMatch(host, \"*.local\")) return \"DIRECT\";\n") != 0) {
         body[0] = '\0';
         return 0;
     }

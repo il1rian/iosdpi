@@ -98,7 +98,7 @@ struct NativeChipStyle: ViewModifier {
                         Capsule()
                             .fill(
                                 selected
-                                ? AnyShapeStyle(Color.accentColor.opacity(0.25))
+                                ? AnyShapeStyle(Color.accentColor)
                                 : AnyShapeStyle(.ultraThinMaterial)
                             )
                             .glassEffect(.regular.tint(selected ? .accentColor : .clear).interactive(interactive), in: .capsule)
@@ -157,7 +157,7 @@ struct FloatingControlBar: View {
     var body: some View {
         if #available(iOS 26.0, *) {
             // Native iOS 26/27 Liquid Glass floating bar
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 // Start/Stop button - prominent glass
                 Button(action: isRunning ? onStop : onStart) {
                     Label(isRunning ? "Stop" : "Start",
@@ -165,6 +165,8 @@ struct FloatingControlBar: View {
                         .font(.headline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(isRunning ? .red : .accentColor)
@@ -176,6 +178,8 @@ struct FloatingControlBar: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.glass)
                 .tint(.accentColor)
@@ -185,15 +189,17 @@ struct FloatingControlBar: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.glass)
                 .tint(.accentColor)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .background(
                 // Glass container for the whole bar
-                GlassEffectContainer(spacing: 12) {
+                GlassEffectContainer(spacing: 8) {
                     Rectangle()
                         .fill(.clear)
                 }
@@ -219,6 +225,8 @@ struct FloatingControlBar: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.bordered)
                 .tint(.accentColor)
@@ -228,6 +236,8 @@ struct FloatingControlBar: View {
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.bordered)
                 .tint(.accentColor)

@@ -45,7 +45,7 @@ struct ContentView: View {
                     isRunning: model.isRunning,
                     onStart: { model.start() },
                     onStop: { model.stop() },
-                    onStrategyTest: { model.runStrategyTests(urls: ["https://example.com"], presets: [.tlsRecordSplit, .ttlDisorderFast, .tlsTcpSplit]) },
+                    onStrategyTest: { model.runStrategyTests(urls: ["https://example.com"], presets: [.tlsRecordSplit, .ttlDisorderFast, .tlsTcpSplit, .aggressive]) },
                     onSetupGuide: { showingSetupGuide = true },
                     isTransitioning: model.isTransitioning
                 )
@@ -70,7 +70,7 @@ struct ContentView: View {
             }
             .padding(.vertical, 2)
         }
-        .cleanCard(cornerRadius: 18)
+        // No cleanCard on header - keep header clean
     }
 
     private var setupGuideLinkSection: some View {
@@ -81,7 +81,7 @@ struct ContentView: View {
                 Label("Setup Guide", systemImage: "wifi")
             }
         }
-        .cleanCard(cornerRadius: 16)
+        // No cleanCard on link section - keep clean
     }
 
     // Control section removed - now in floating bottom bar
@@ -110,15 +110,18 @@ struct ContentView: View {
                         HStack {
                             Text(preset.displayName)
                                 .font(.subheadline.weight(.medium))
+                                .foregroundStyle(model.selectedPreset == preset ? .white : .primary)
                             Spacer()
                             if model.selectedPreset == preset {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.accentColor)
+                                    .foregroundColor(.white)
                             }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .buttonStyle(.plain)
                     .nativeChip(selected: model.selectedPreset == preset)
                 }
             }
@@ -142,7 +145,7 @@ struct ContentView: View {
         } footer: {
             Text("Preset changes are applied to the running engine immediately. Saving custom tuning restarts it so listener ports can change.")
         }
-        .cleanCard(cornerRadius: 16)
+        // No cleanCard on strategy section header/footer - keep clean
     }
 
     private var statsSection: some View {

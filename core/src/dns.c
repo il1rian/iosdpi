@@ -1,0 +1,1090 @@
+/*
+ * dns.c - asynchronous resolver: literal fast path, TTL cache, worker pool,
+ * RFC 1035 UDP client and optional DoH hook.
+ *
+ * Threading: dpi_dns_resolve() may be called from the loop thread.  All
+ * callbacks are delivered through dpi_loop_post(), so they run on the loop
+ * thread exactly once.  Workers block on their own queue; the cache has a
+ * separate mutex from the queue.
+ */
+#define _GNU_SOURCE 1
+#include "internal.h"
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define DNS_WORKERS 2
+#define DNS_CACHE_BUCKETS 256
+#define DNS_CACHE_MAX 1024
+#define DNS_QUEUE_MAX 256
+#define DNS_UDP_TIMEOUT_MS 2000
+#define DNS_UDP_BUF 2048
+
+typedef struct dns_cache_entry {
+    struct dns_cache_entry *next;
+    char *host;
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+    uint64_t expires_ms;
+} dns_cache_entry_t;
+
+typedef struct dns_job {
+    struct dns_job *next;
+    char *host;
+    uint16_t port;
+    dpi_resolve_cb cb;
+    void *user;
+} dns_job_t;
+
+typedef struct dns_completion {
+    dpi_resolve_cb cb;
+    void *user;
+    int err;
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+} dns_completion_t;
+
+struct dpi_dns {
+    struct dpicore *core;
+    dpi_loop_t *loop;
+
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    dns_job_t *head;
+    dns_job_t *tail;
+    size_t qlen;
+    int stopping;
+    pthread_t workers[DNS_WORKERS];
+    int nworkers;
+
+    pthread_mutex_t cache_lock;
+    dns_cache_entry_t *cache[DNS_CACHE_BUCKETS];
+    size_t cache_count;
+    uint16_t cache_ttl_sec;
+
+    int has_server;
+    struct sockaddr_storage server;
+    socklen_t server_len;
+
+    dpi_doh_fn doh_fn;
+    void *doh_user;
+};
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+static uint16_t rd_u16(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+static uint32_t rd_u32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint32_t host_hash(const char *s) {
+    uint32_t h = 2166136261u;
+    while (*s) {
+        unsigned char c = (unsigned char)*s++;
+        if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c + ('a' - 'A'));
+        }
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static bool host_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') {
+            ca = (unsigned char)(ca + ('a' - 'A'));
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            cb = (unsigned char)(cb + ('a' - 'A'));
+        }
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static socklen_t family_len(int family) {
+    if (family == AF_INET) {
+        return (socklen_t)sizeof(struct sockaddr_in);
+    }
+    if (family == AF_INET6) {
+        return (socklen_t)sizeof(struct sockaddr_in6);
+    }
+    return 0;
+}
+
+static void set_port(struct sockaddr_storage *ss, uint16_t port) {
+    if (ss->ss_family == AF_INET) {
+        ((struct sockaddr_in *)(void *)ss)->sin_port = htons(port);
+    } else if (ss->ss_family == AF_INET6) {
+        ((struct sockaddr_in6 *)(void *)ss)->sin6_port = htons(port);
+    }
+}
+
+static int literal_addr(const char *host, uint16_t port,
+                        struct sockaddr_storage *ss, socklen_t *slen) {
+    struct sockaddr_in sin;
+    struct sockaddr_in6 sin6;
+
+    memset(&sin, 0, sizeof(sin));
+    if (inet_pton(AF_INET, host, &sin.sin_addr) == 1) {
+        sin.sin_family = AF_INET;
+        sin.sin_port = htons(port);
+        memset(ss, 0, sizeof(*ss));
+        memcpy(ss, &sin, sizeof(sin));
+        *slen = (socklen_t)sizeof(sin);
+        return 0;
+    }
+    memset(&sin6, 0, sizeof(sin6));
+    if (inet_pton(AF_INET6, host, &sin6.sin6_addr) == 1) {
+        sin6.sin6_family = AF_INET6;
+        sin6.sin6_port = htons(port);
+        memset(ss, 0, sizeof(*ss));
+        memcpy(ss, &sin6, sizeof(sin6));
+        *slen = (socklen_t)sizeof(sin6);
+        return 0;
+    }
+    return -1;
+}
+
+/* Parse "ip", "ip:port", "[v6]" or "[v6]:port" (default port 53). */
+static int parse_server(const char *s, struct sockaddr_storage *ss,
+                        socklen_t *slen) {
+    char host[64];
+    uint16_t port = 53;
+    size_t hlen;
+    const char *p;
+    const char *colon;
+    int colons = 0;
+
+    memset(ss, 0, sizeof(*ss));
+    *slen = 0;
+    if (!s || !*s) {
+        return -1;
+    }
+
+    if (s[0] == '[') {
+        const char *close = strchr(s + 1, ']');
+        if (!close) {
+            return -1;
+        }
+        hlen = (size_t)(close - (s + 1));
+        if (hlen == 0 || hlen >= sizeof(host)) {
+            return -1;
+        }
+        memcpy(host, s + 1, hlen);
+        host[hlen] = '\0';
+        if (close[1] == ':') {
+            char *endp = NULL;
+            unsigned long v = strtoul(close + 2, &endp, 10);
+            if (!endp || *endp != '\0' || v == 0 || v > 65535) {
+                return -1;
+            }
+            port = (uint16_t)v;
+        } else if (close[1] != '\0') {
+            return -1;
+        }
+        {
+            struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)(void *)ss;
+            if (inet_pton(AF_INET6, host, &sin6->sin6_addr) != 1) {
+                return -1;
+            }
+            sin6->sin6_family = AF_INET6;
+            sin6->sin6_port = htons(port);
+            *slen = (socklen_t)sizeof(*sin6);
+            return 0;
+        }
+    }
+
+    for (p = s; *p; p++) {
+        if (*p == ':') {
+            colons++;
+        }
+    }
+    if (colons == 1) {
+        colon = strchr(s, ':');
+        hlen = (size_t)(colon - s);
+        if (hlen == 0 || hlen >= sizeof(host)) {
+            return -1;
+        }
+        memcpy(host, s, hlen);
+        host[hlen] = '\0';
+        {
+            char *endp = NULL;
+            unsigned long v = strtoul(colon + 1, &endp, 10);
+            if (!endp || *endp != '\0' || v == 0 || v > 65535) {
+                return -1;
+            }
+            port = (uint16_t)v;
+        }
+    } else {
+        hlen = strlen(s);
+        if (hlen == 0 || hlen >= sizeof(host)) {
+            return -1;
+        }
+        memcpy(host, s, hlen);
+        host[hlen] = '\0';
+    }
+
+    {
+        struct sockaddr_in *sin = (struct sockaddr_in *)(void *)ss;
+        if (inet_pton(AF_INET, host, &sin->sin_addr) == 1) {
+            sin->sin_family = AF_INET;
+            sin->sin_port = htons(port);
+            *slen = (socklen_t)sizeof(*sin);
+            return 0;
+        }
+    }
+    {
+        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)(void *)ss;
+        if (inet_pton(AF_INET6, host, &sin6->sin6_addr) == 1) {
+            sin6->sin6_family = AF_INET6;
+            sin6->sin6_port = htons(port);
+            *slen = (socklen_t)sizeof(*sin6);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* RFC 1035 wire codec                                                */
+/* ------------------------------------------------------------------ */
+
+static int build_query_type(const char *host, uint16_t id, uint16_t qtype,
+                            uint8_t *out, size_t cap, size_t *out_len) {
+    size_t hlen;
+    size_t off;
+    size_t label_start;
+    size_t name_len = 0;
+    size_t i;
+
+    if (!host || !out || !out_len) {
+        return -EINVAL;
+    }
+    hlen = strlen(host);
+    if (hlen == 0 || hlen > 253) {
+        return -EINVAL;
+    }
+    if (host[hlen - 1] == '.') {
+        hlen--;
+    }
+    if (hlen == 0) {
+        return -EINVAL;
+    }
+    if (cap < 12) {
+        return -EMSGSIZE;
+    }
+
+    out[0] = (uint8_t)(id >> 8);
+    out[1] = (uint8_t)(id & 0xFF);
+    out[2] = 0x01; /* RD */
+    out[3] = 0x00;
+    out[4] = 0x00;
+    out[5] = 0x01; /* QDCOUNT */
+    out[6] = 0x00;
+    out[7] = 0x00;
+    out[8] = 0x00;
+    out[9] = 0x00;
+    out[10] = 0x00;
+    out[11] = 0x00;
+
+    off = 12;
+    label_start = 0;
+    for (i = 0; i <= hlen; i++) {
+        if (i == hlen || host[i] == '.') {
+            size_t llen = i - label_start;
+            if (llen == 0 || llen > 63) {
+                return -EINVAL;
+            }
+            if (name_len + 1 + llen + 1 > 255) {
+                return -EINVAL;
+            }
+            if (off + 1 + llen > cap) {
+                return -EMSGSIZE;
+            }
+            out[off++] = (uint8_t)llen;
+            memcpy(out + off, host + label_start, llen);
+            off += llen;
+            name_len += 1 + llen;
+            label_start = i + 1;
+        }
+    }
+    if (off + 1 > cap) {
+        return -EMSGSIZE;
+    }
+    out[off++] = 0;
+    if (off + 4 > cap) {
+        return -EMSGSIZE;
+    }
+    out[off++] = (uint8_t)(qtype >> 8);
+    out[off++] = (uint8_t)(qtype & 0xFF);
+    out[off++] = 0x00;
+    out[off++] = 0x01; /* QCLASS IN */
+    *out_len = off;
+    return 0;
+}
+
+int dpi_dns_build_query(const char *host, uint16_t id, uint8_t *out,
+                        size_t cap, size_t *out_len) {
+    return build_query_type(host, id, 1, out, cap, out_len);
+}
+
+/*
+ * Advance past a possibly-compressed name.  Pointers must point strictly
+ * backwards and the number of jumps is bounded, so loops terminate.
+ */
+static int name_advance(const uint8_t *pkt, size_t len, size_t *off) {
+    size_t cur = *off;
+    size_t ret = 0;
+    size_t name_len = 0;
+    unsigned jumps = 0;
+    bool jumped = false;
+
+    for (;;) {
+        uint8_t b;
+
+        if (cur >= len) {
+            return -EPROTO;
+        }
+        b = pkt[cur];
+        if ((b & 0xC0) == 0xC0) {
+            size_t ptr;
+            if (cur + 1 >= len) {
+                return -EPROTO;
+            }
+            ptr = ((size_t)(b & 0x3F) << 8) | (size_t)pkt[cur + 1];
+            if (ptr >= cur) {
+                return -EPROTO; /* must be strictly backwards */
+            }
+            if (++jumps > 128) {
+                return -EPROTO;
+            }
+            if (!jumped) {
+                ret = cur + 2;
+                jumped = true;
+            }
+            cur = ptr;
+            continue;
+        }
+        if ((b & 0xC0) != 0) {
+            return -EPROTO;
+        }
+        if (b == 0) {
+            if (!jumped) {
+                ret = cur + 1;
+            }
+            break;
+        }
+        if (cur + 1 + (size_t)b > len) {
+            return -EPROTO;
+        }
+        name_len += 1 + (size_t)b;
+        if (name_len > 255) {
+            return -EPROTO;
+        }
+        cur += 1 + (size_t)b;
+    }
+    *off = ret;
+    return 0;
+}
+
+static int parse_answer_internal(const uint8_t *pkt, size_t len,
+                                 uint16_t expect_id,
+                                 struct sockaddr_storage *out,
+                                 size_t *out_count, uint32_t *min_ttl) {
+    size_t cap;
+    size_t found = 0;
+    size_t off = 12;
+    uint16_t qd;
+    uint16_t an;
+    uint16_t i;
+    uint32_t ttl_min = 0;
+    bool have_ttl = false;
+
+    if (!pkt || !out_count) {
+        return -EINVAL;
+    }
+    cap = *out_count;
+    *out_count = 0;
+    if (min_ttl) {
+        *min_ttl = 0;
+    }
+    if (len < 12) {
+        return -EPROTO;
+    }
+    if (rd_u16(pkt) != expect_id) {
+        return -EPROTO;
+    }
+    if ((pkt[2] & 0x80) == 0) {
+        return -EPROTO; /* not a response */
+    }
+    if ((pkt[3] & 0x0F) != 0) {
+        return -EPROTO; /* RCODE != NOERROR */
+    }
+    qd = rd_u16(pkt + 4);
+    an = rd_u16(pkt + 6);
+
+    for (i = 0; i < qd; i++) {
+        if (name_advance(pkt, len, &off) != 0) {
+            return -EPROTO;
+        }
+        if (len - off < 4) {
+            return -EPROTO;
+        }
+        off += 4;
+    }
+
+    for (i = 0; i < an; i++) {
+        uint16_t type;
+        uint16_t cls;
+        uint32_t ttl;
+        uint16_t rdlen;
+
+        if (name_advance(pkt, len, &off) != 0) {
+            return -EPROTO;
+        }
+        if (len - off < 10) {
+            return -EPROTO;
+        }
+        type = rd_u16(pkt + off);
+        cls = rd_u16(pkt + off + 2);
+        ttl = rd_u32(pkt + off + 4);
+        rdlen = rd_u16(pkt + off + 8);
+        off += 10;
+        if ((size_t)rdlen > len - off) {
+            return -EPROTO;
+        }
+
+        if (cls == 1 && type == 1 && rdlen == 4) {
+            if (found < cap && out) {
+                struct sockaddr_in *sin = (struct sockaddr_in *)(void *)&out[found];
+                memset(sin, 0, sizeof(*sin));
+                sin->sin_family = AF_INET;
+                memcpy(&sin->sin_addr, pkt + off, 4);
+            }
+            found++;
+            if (!have_ttl || ttl < ttl_min) {
+                ttl_min = ttl;
+                have_ttl = true;
+            }
+        } else if (cls == 1 && type == 28 && rdlen == 16) {
+            if (found < cap && out) {
+                struct sockaddr_in6 *sin6 =
+                    (struct sockaddr_in6 *)(void *)&out[found];
+                memset(sin6, 0, sizeof(*sin6));
+                sin6->sin6_family = AF_INET6;
+                memcpy(&sin6->sin6_addr, pkt + off, 16);
+            }
+            found++;
+            if (!have_ttl || ttl < ttl_min) {
+                ttl_min = ttl;
+                have_ttl = true;
+            }
+        }
+        off += rdlen;
+    }
+
+    *out_count = found < cap ? found : cap;
+    if (min_ttl && have_ttl) {
+        *min_ttl = ttl_min;
+    }
+    return 0;
+}
+
+int dpi_dns_parse_answer(const uint8_t *pkt, size_t len, uint16_t expect_id,
+                         struct sockaddr_storage *out, size_t *out_count) {
+    return parse_answer_internal(pkt, len, expect_id, out, out_count, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* Cache                                                              */
+/* ------------------------------------------------------------------ */
+
+static void cache_prune_locked(dpi_dns_t *dns, uint64_t now) {
+    size_t b;
+
+    for (b = 0; b < DNS_CACHE_BUCKETS; b++) {
+        dns_cache_entry_t **pp = &dns->cache[b];
+        while (*pp) {
+            dns_cache_entry_t *e = *pp;
+            if (e->expires_ms <= now) {
+                *pp = e->next;
+                free(e->host);
+                free(e);
+                dns->cache_count--;
+            } else {
+                pp = &e->next;
+            }
+        }
+    }
+}
+
+static bool cache_get(dpi_dns_t *dns, const char *host,
+                      struct sockaddr_storage *ss, socklen_t *slen) {
+    uint32_t h = host_hash(host) & (DNS_CACHE_BUCKETS - 1);
+    uint64_t now = dpi_now_ms();
+    dns_cache_entry_t **pp;
+    bool hit = false;
+
+    pthread_mutex_lock(&dns->cache_lock);
+    pp = &dns->cache[h];
+    while (*pp) {
+        dns_cache_entry_t *e = *pp;
+        if (host_equal(e->host, host)) {
+            if (e->expires_ms <= now) {
+                *pp = e->next;
+                free(e->host);
+                free(e);
+                dns->cache_count--;
+                break;
+            }
+            memcpy(ss, &e->addr, sizeof(*ss));
+            *slen = e->addrlen;
+            hit = true;
+            break;
+        }
+        pp = &e->next;
+    }
+    pthread_mutex_unlock(&dns->cache_lock);
+    return hit;
+}
+
+static void cache_put(dpi_dns_t *dns, const char *host,
+                      const struct sockaddr_storage *ss, socklen_t slen,
+                      uint32_t answer_ttl) {
+    uint32_t h;
+    uint64_t ttl_ms;
+    uint64_t now;
+    dns_cache_entry_t *e;
+    char *copy;
+
+    if (!host || !*host || !ss || slen == 0) {
+        return;
+    }
+    ttl_ms = (uint64_t)dns->cache_ttl_sec * 1000u;
+    if (answer_ttl > 0) {
+        uint64_t at = (uint64_t)answer_ttl * 1000u;
+        if (at < ttl_ms) {
+            ttl_ms = at;
+        }
+    }
+    if (ttl_ms == 0) {
+        return;
+    }
+    now = dpi_now_ms();
+    h = host_hash(host) & (DNS_CACHE_BUCKETS - 1);
+    copy = strdup(host);
+    if (!copy) {
+        return;
+    }
+
+    pthread_mutex_lock(&dns->cache_lock);
+    for (e = dns->cache[h]; e; e = e->next) {
+        if (host_equal(e->host, host)) {
+            e->addr = *ss;
+            e->addrlen = slen;
+            e->expires_ms = now + ttl_ms;
+            pthread_mutex_unlock(&dns->cache_lock);
+            free(copy);
+            return;
+        }
+    }
+    if (dns->cache_count >= DNS_CACHE_MAX) {
+        cache_prune_locked(dns, now);
+    }
+    if (dns->cache_count >= DNS_CACHE_MAX) {
+        pthread_mutex_unlock(&dns->cache_lock);
+        free(copy);
+        return;
+    }
+    e = (dns_cache_entry_t *)calloc(1, sizeof(*e));
+    if (!e) {
+        pthread_mutex_unlock(&dns->cache_lock);
+        free(copy);
+        return;
+    }
+    e->host = copy;
+    e->addr = *ss;
+    e->addrlen = slen;
+    e->expires_ms = now + ttl_ms;
+    e->next = dns->cache[h];
+    dns->cache[h] = e;
+    dns->cache_count++;
+    pthread_mutex_unlock(&dns->cache_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Loop completion                                                    */
+/* ------------------------------------------------------------------ */
+
+static void completion_run(void *p) {
+    dns_completion_t *c = (dns_completion_t *)p;
+    c->cb(c->user, c->err, c->err == 0 ? &c->addr : NULL, c->addrlen);
+    free(c);
+}
+
+static int post_result(dpi_dns_t *dns, dpi_resolve_cb cb, void *user, int err,
+                       const struct sockaddr_storage *ss, socklen_t slen) {
+    dns_completion_t *c = (dns_completion_t *)calloc(1, sizeof(*c));
+
+    if (!c) {
+        return -ENOMEM;
+    }
+    c->cb = cb;
+    c->user = user;
+    c->err = err;
+    if (err == 0) {
+        if (!ss || slen == 0 || slen > sizeof(c->addr)) {
+            c->err = -EINVAL;
+        } else {
+            memcpy(&c->addr, ss, slen);
+            c->addrlen = slen;
+        }
+    }
+    if (dpi_loop_post(dns->loop, completion_run, c) != 0) {
+        free(c);
+        return -ECANCELED;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* UDP DNS client                                                     */
+/* ------------------------------------------------------------------ */
+
+static uint16_t random_id(void) {
+    static _Thread_local uint32_t state;
+    uint32_t x;
+
+    if (state == 0) {
+        state = (uint32_t)dpi_now_ms() ^ (uint32_t)getpid() ^
+                (uint32_t)(uintptr_t)&state;
+        if (state == 0) {
+            state = 0x9e3779b9u;
+        }
+    }
+    x = state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    state = x ? x : 0x9e3779b9u;
+    return (uint16_t)(state >> 8);
+}
+
+static int udp_exchange(dpi_dns_t *dns, const char *host, uint16_t qtype,
+                        uint8_t *resp, size_t *resp_len, uint16_t *resp_id) {
+    int fd;
+    uint8_t query[512];
+    size_t qlen = 0;
+    uint16_t id = random_id();
+    uint64_t deadline;
+    struct pollfd pfd;
+
+    fd = socket(dns->server.ss_family, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        return -errno;
+    }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (connect(fd, (const struct sockaddr *)&dns->server, dns->server_len) !=
+        0) {
+        int e = errno;
+        close(fd);
+        return -e;
+    }
+    if (build_query_type(host, id, qtype, query, sizeof(query), &qlen) != 0) {
+        close(fd);
+        return -EINVAL;
+    }
+    if (send(fd, query, qlen, 0) != (ssize_t)qlen) {
+        int e = errno;
+        close(fd);
+        return -e;
+    }
+
+    deadline = dpi_now_ms() + DNS_UDP_TIMEOUT_MS;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    for (;;) {
+        uint64_t now = dpi_now_ms();
+        int pr;
+        ssize_t r;
+
+        if (now >= deadline) {
+            close(fd);
+            return -ETIMEDOUT;
+        }
+        pr = poll(&pfd, 1, (int)(deadline - now));
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            {
+                int e = errno;
+                close(fd);
+                return -e;
+            }
+        }
+        if (pr == 0) {
+            close(fd);
+            return -ETIMEDOUT;
+        }
+        r = recv(fd, resp, *resp_len, 0);
+        if (r < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            {
+                int e = errno;
+                close(fd);
+                return -e;
+            }
+        }
+        *resp_len = (size_t)r;
+        *resp_id = id;
+        close(fd);
+        return 0;
+    }
+}
+
+static int udp_resolve(dpi_dns_t *dns, const char *host,
+                       struct sockaddr_storage *ss, socklen_t *slen,
+                       uint32_t *ttl_out) {
+    static const uint16_t types[2] = {1, 28}; /* A, AAAA */
+    size_t t;
+
+    for (t = 0; t < 2; t++) {
+        uint8_t resp[DNS_UDP_BUF];
+        size_t rlen = sizeof(resp);
+        uint16_t id = 0;
+        struct sockaddr_storage addrs[4];
+        size_t count = 4;
+        uint32_t ttl = 0;
+
+        if (udp_exchange(dns, host, types[t], resp, &rlen, &id) != 0) {
+            continue;
+        }
+        if (parse_answer_internal(resp, rlen, id, addrs, &count, &ttl) != 0) {
+            continue;
+        }
+        if (count == 0) {
+            continue;
+        }
+        memcpy(ss, &addrs[0], sizeof(*ss));
+        *slen = family_len(addrs[0].ss_family);
+        if (*slen == 0) {
+            continue;
+        }
+        if (ttl_out) {
+            *ttl_out = ttl;
+        }
+        return 0;
+    }
+    return -EHOSTUNREACH;
+}
+
+/* ------------------------------------------------------------------ */
+/* Workers                                                            */
+/* ------------------------------------------------------------------ */
+
+static int resolve_host(dpi_dns_t *dns, const char *host,
+                        struct sockaddr_storage *ss, socklen_t *slen,
+                        uint32_t *ttl_out) {
+    dpi_doh_fn doh;
+    void *doh_user;
+
+    if (dns->has_server) {
+        if (udp_resolve(dns, host, ss, slen, ttl_out) == 0) {
+            return 0;
+        }
+    }
+
+    pthread_mutex_lock(&dns->lock);
+    doh = dns->doh_fn;
+    doh_user = dns->doh_user;
+    pthread_mutex_unlock(&dns->lock);
+    if (doh) {
+        char ip[128];
+        memset(ip, 0, sizeof(ip));
+        if (doh(host, ip, sizeof(ip), doh_user) == 0 &&
+            literal_addr(ip, 0, ss, slen) == 0) {
+            if (ttl_out) {
+                *ttl_out = 0;
+            }
+            return 0;
+        }
+    }
+
+    {
+        struct addrinfo hints;
+        struct addrinfo *res = NULL;
+        struct addrinfo *ai;
+
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+            for (ai = res; ai; ai = ai->ai_next) {
+                if ((ai->ai_family == AF_INET || ai->ai_family == AF_INET6) &&
+                    ai->ai_addrlen > 0 &&
+                    ai->ai_addrlen <= sizeof(struct sockaddr_storage)) {
+                    memset(ss, 0, sizeof(*ss));
+                    memcpy(ss, ai->ai_addr, ai->ai_addrlen);
+                    *slen = (socklen_t)ai->ai_addrlen;
+                    freeaddrinfo(res);
+                    if (ttl_out) {
+                        *ttl_out = 0;
+                    }
+                    return 0;
+                }
+            }
+            freeaddrinfo(res);
+        }
+    }
+    return -EHOSTUNREACH;
+}
+
+static void run_job(dpi_dns_t *dns, dns_job_t *job) {
+    struct sockaddr_storage ss;
+    socklen_t slen = 0;
+    uint32_t ttl = 0;
+
+    memset(&ss, 0, sizeof(ss));
+    if (resolve_host(dns, job->host, &ss, &slen, &ttl) != 0) {
+        DPI_STAT_INC(dns->core, dns_failures);
+        (void)post_result(dns, job->cb, job->user, -EHOSTUNREACH, NULL, 0);
+        return;
+    }
+    set_port(&ss, job->port);
+    cache_put(dns, job->host, &ss, slen, ttl);
+    (void)post_result(dns, job->cb, job->user, 0, &ss, slen);
+}
+
+static void *worker_main(void *arg) {
+    dpi_dns_t *dns = (dpi_dns_t *)arg;
+
+    for (;;) {
+        dns_job_t *job;
+
+        pthread_mutex_lock(&dns->lock);
+        while (!dns->stopping && !dns->head) {
+            pthread_cond_wait(&dns->cond, &dns->lock);
+        }
+        if (dns->stopping) {
+            pthread_mutex_unlock(&dns->lock);
+            break;
+        }
+        job = dns->head;
+        dns->head = job->next;
+        if (!dns->head) {
+            dns->tail = NULL;
+        }
+        dns->qlen--;
+        pthread_mutex_unlock(&dns->lock);
+
+        run_job(dns, job);
+        free(job->host);
+        free(job);
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                         */
+/* ------------------------------------------------------------------ */
+
+int dpi_dns_create(struct dpicore *core, const char *server,
+                   uint16_t cache_ttl_sec, dpi_dns_t **out) {
+    dpi_dns_t *dns;
+    int i;
+
+    if (!core || !out) {
+        return -EINVAL;
+    }
+    *out = NULL;
+    dns = (dpi_dns_t *)calloc(1, sizeof(*dns));
+    if (!dns) {
+        return -ENOMEM;
+    }
+    dns->core = core;
+    dns->loop = core->loop;
+    if (!dns->loop) {
+        free(dns);
+        return -EINVAL;
+    }
+    dns->cache_ttl_sec = cache_ttl_sec;
+    if (dns->cache_ttl_sec < 30) {
+        dns->cache_ttl_sec = 30;
+    }
+    if (dns->cache_ttl_sec > 3600) {
+        dns->cache_ttl_sec = 3600;
+    }
+    if (server && *server) {
+        if (parse_server(server, &dns->server, &dns->server_len) == 0) {
+            dns->has_server = 1;
+        } else {
+            DPI_LOG(core, DPI_LOG_WARN, "dns: bad server '%s', using system",
+                    server);
+        }
+    }
+    pthread_mutex_init(&dns->lock, NULL);
+    pthread_cond_init(&dns->cond, NULL);
+    pthread_mutex_init(&dns->cache_lock, NULL);
+
+    for (i = 0; i < DNS_WORKERS; i++) {
+        int rc = pthread_create(&dns->workers[i], NULL, worker_main, dns);
+        if (rc != 0) {
+            int j;
+            pthread_mutex_lock(&dns->lock);
+            dns->stopping = 1;
+            pthread_cond_broadcast(&dns->cond);
+            pthread_mutex_unlock(&dns->lock);
+            for (j = 0; j < i; j++) {
+                pthread_join(dns->workers[j], NULL);
+            }
+            pthread_mutex_destroy(&dns->cache_lock);
+            pthread_cond_destroy(&dns->cond);
+            pthread_mutex_destroy(&dns->lock);
+            free(dns);
+            return -rc;
+        }
+        dns->nworkers++;
+    }
+    *out = dns;
+    return 0;
+}
+
+void dpi_dns_destroy(dpi_dns_t *dns) {
+    dns_job_t *job;
+    size_t b;
+    int i;
+
+    if (!dns) {
+        return;
+    }
+    pthread_mutex_lock(&dns->lock);
+    dns->stopping = 1;
+    pthread_cond_broadcast(&dns->cond);
+    pthread_mutex_unlock(&dns->lock);
+    for (i = 0; i < dns->nworkers; i++) {
+        pthread_join(dns->workers[i], NULL);
+    }
+
+    job = dns->head;
+    dns->head = NULL;
+    dns->tail = NULL;
+    dns->qlen = 0;
+    while (job) {
+        dns_job_t *next = job->next;
+        free(job->host);
+        free(job);
+        job = next;
+    }
+
+    pthread_mutex_lock(&dns->cache_lock);
+    for (b = 0; b < DNS_CACHE_BUCKETS; b++) {
+        dns_cache_entry_t *e = dns->cache[b];
+        while (e) {
+            dns_cache_entry_t *next = e->next;
+            free(e->host);
+            free(e);
+            e = next;
+        }
+        dns->cache[b] = NULL;
+    }
+    dns->cache_count = 0;
+    pthread_mutex_unlock(&dns->cache_lock);
+
+    pthread_mutex_destroy(&dns->cache_lock);
+    pthread_cond_destroy(&dns->cond);
+    pthread_mutex_destroy(&dns->lock);
+    free(dns);
+}
+
+void dpi_dns_set_doh(dpi_dns_t *dns, dpi_doh_fn fn, void *user) {
+    if (!dns) {
+        return;
+    }
+    pthread_mutex_lock(&dns->lock);
+    dns->doh_fn = fn;
+    dns->doh_user = user;
+    pthread_mutex_unlock(&dns->lock);
+}
+
+int dpi_dns_resolve(dpi_dns_t *dns, const char *host, uint16_t port,
+                    dpi_resolve_cb cb, void *user) {
+    struct sockaddr_storage ss;
+    socklen_t slen = 0;
+    dns_job_t *job;
+
+    if (!dns || !host || !*host || !cb) {
+        return -EINVAL;
+    }
+
+    if (literal_addr(host, port, &ss, &slen) == 0) {
+        return post_result(dns, cb, user, 0, &ss, slen);
+    }
+
+    if (cache_get(dns, host, &ss, &slen)) {
+        DPI_STAT_INC(dns->core, dns_cache_hits);
+        set_port(&ss, port);
+        return post_result(dns, cb, user, 0, &ss, slen);
+    }
+
+    DPI_STAT_INC(dns->core, dns_cache_misses);
+    DPI_STAT_INC(dns->core, dns_queries);
+
+    job = (dns_job_t *)calloc(1, sizeof(*job));
+    if (!job) {
+        return post_result(dns, cb, user, -ENOMEM, NULL, 0);
+    }
+    job->host = strdup(host);
+    if (!job->host) {
+        free(job);
+        return post_result(dns, cb, user, -ENOMEM, NULL, 0);
+    }
+    job->port = port;
+    job->cb = cb;
+    job->user = user;
+
+    pthread_mutex_lock(&dns->lock);
+    if (dns->stopping) {
+        pthread_mutex_unlock(&dns->lock);
+        free(job->host);
+        free(job);
+        return post_result(dns, cb, user, -ECANCELED, NULL, 0);
+    }
+    if (dns->qlen >= DNS_QUEUE_MAX) {
+        pthread_mutex_unlock(&dns->lock);
+        free(job->host);
+        free(job);
+        return post_result(dns, cb, user, -EBUSY, NULL, 0);
+    }
+    if (dns->tail) {
+        dns->tail->next = job;
+    } else {
+        dns->head = job;
+    }
+    dns->tail = job;
+    dns->qlen++;
+    pthread_cond_signal(&dns->cond);
+    pthread_mutex_unlock(&dns->lock);
+    return 0;
+}

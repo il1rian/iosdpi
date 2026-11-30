@@ -1,0 +1,67 @@
+name: ios-build
+
+# Runner note: macos-15 is the current GitHub-hosted image with Xcode 16.
+# If that image is retired, bump `runs-on` (for example to macos-26) and keep
+# the newest stable Xcode selected by the image. The build is unsigned on
+# purpose: Sideloadly / AltStore re-sign the IPA on the user's machine.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-darwin-core:
+    name: Darwin core tests (ASan/UBSan)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: clang --version && python3 --version && openssl version
+      - name: Build + run C suite (ASan/UBSan, kqueue backend)
+        working-directory: core
+        run: make asan
+      - name: Build + run C suite (forced poll backend)
+        working-directory: core
+        run: make clean && make asan EXTRA_DEFS=-DDPI_FORCE_POLL
+
+  build-ios-ipa:
+    name: Build unsigned iOS IPA
+    runs-on: macos-15
+    needs: test-darwin-core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build unsigned .app
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project ByeDPI-iOS.xcodeproj -scheme ByeDPI-iOS -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/ByeDPI-iOS.app"
+          test -d "$APP"
+          rm -rf Payload ByeDPI-iOS-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry ByeDPI-iOS-unsigned.ipa Payload
+          shasum -a 256 ByeDPI-iOS-unsigned.ipa | tee ByeDPI-iOS-unsigned.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ByeDPI-iOS-unsigned-ipa
+          path: |
+            ios/ByeDPI-iOS-unsigned.ipa
+            ios/ByeDPI-iOS-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30

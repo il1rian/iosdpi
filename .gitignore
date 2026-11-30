@@ -1,0 +1,13 @@
+build/
+core/build/
+ios/build/
+ios/ByeDPI-iOS.xcodeproj/
+DerivedData/
+*.ipa
+*.xcuserstate
+xcuserdata/
+.DS_Store
+__pycache__/
+*.pyc
+*.o
+*.a

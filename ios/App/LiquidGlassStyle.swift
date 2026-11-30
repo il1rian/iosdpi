@@ -145,7 +145,11 @@ struct LiquidGlassChip: ViewModifier {
                         // Fallback: ultraThinMaterial + specular border
                         ZStack {
                             Capsule()
-                                .fill(selected ? Color.accentColor.opacity(0.18) : .ultraThinMaterial)
+                                .fill(
+                                    selected
+                                    ? AnyShapeStyle(Color.accentColor.opacity(0.18))
+                                    : AnyShapeStyle(.ultraThinMaterial)
+                                )
                             Capsule()
                                 .strokeBorder(
                                     LinearGradient(

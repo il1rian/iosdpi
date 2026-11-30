@@ -462,29 +462,23 @@ final class AppModel: ObservableObject {
         let tester = StrategyTester(baseConfig: buildConfig())
         let proxyPort = httpPort
 
-        Task {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
             let results = await tester.run(
                 urls: cleaned,
                 presets: chosen,
                 proxyPort: proxyPort,
                 onProgress: { [weak self] completed, total, message in
-                    DispatchQueue.main.async {
-                        self?.testerProgress = "\(completed)/\(total) · \(message)"
-                    }
+                    self?.testerProgress = "\(completed)/\(total) · \(message)"
                 },
                 onResult: { [weak self] result in
-                    DispatchQueue.main.async {
-                        self?.testerResults.append(result)
-                    }
+                    self?.testerResults.append(result)
                 }
             )
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.testerResults = results
-                self.isTesting = false
-                let passed = results.filter { $0.passed }.count
-                self.testerProgress = "Finished: \(passed)/\(results.count) passed"
-            }
+            self.testerResults = results
+            self.isTesting = false
+            let passed = results.filter { $0.passed }.count
+            self.testerProgress = "Finished: \(passed)/\(results.count) passed"
         }
     }
 

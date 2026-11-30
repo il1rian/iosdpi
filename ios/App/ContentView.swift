@@ -10,20 +10,23 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                headerSection
-                setupGuideLinkSection
-                controlSection
-                portsSection
-                strategySection
-                statsSection
-                keepAliveSection
-                toolsSection
-                logSection
-            }
-            .navigationTitle("iosdpi")
-            .sheet(isPresented: $showingCustomTuning) {
-                CustomTuningView(model: model)
+            ZStack {
+                AmbientBackdrop()
+                Form {
+                    headerSection
+                    setupGuideLinkSection
+                    controlSection
+                    portsSection
+                    strategySection
+                    statsSection
+                    keepAliveSection
+                    toolsSection
+                    logSection
+                }
+                .navigationTitle("iosdpi")
+                .sheet(isPresented: $showingCustomTuning) {
+                    CustomTuningView(model: model)
+                }
             }
         }
     }
@@ -45,6 +48,7 @@ struct ContentView: View {
             }
             .padding(.vertical, 2)
         }
+        .iosdpiGlassCard(cornerRadius: 18)
     }
 
     private var setupGuideLinkSection: some View {
@@ -74,9 +78,8 @@ struct ContentView: View {
                     Spacer()
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .iosdpiGlassButton(prominent: true)
             .tint(model.isRunning ? .red : .accentColor)
-            .controlSize(.large)
             .disabled(model.isTransitioning)
         }
     }
@@ -91,19 +94,33 @@ struct ContentView: View {
         } footer: {
             Text("All listeners bind to 127.0.0.1 only.")
         }
+        .iosdpiGlassCard(cornerRadius: 16)
     }
 
     private var strategySection: some View {
         Section {
-            Picker("Preset", selection: Binding(
-                get: { model.selectedPreset },
-                set: { model.applyPreset($0) }
-            )) {
+            // Preset selector with glass chip styling
+            VStack(spacing: 8) {
                 ForEach(Preset.allCases) { preset in
-                    Text(preset.displayName).tag(preset)
+                    Button {
+                        model.applyPreset(preset)
+                    } label: {
+                        HStack {
+                            Text(preset.displayName)
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            if model.selectedPreset == preset {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+                    .iosdpiGlassChip(selected: model.selectedPreset == preset)
                 }
             }
-            .pickerStyle(.menu)
+            .padding(.vertical, 4)
 
             Button {
                 showingCustomTuning = true
@@ -114,7 +131,10 @@ struct ContentView: View {
                     Image(systemName: "slider.horizontal.3")
                         .foregroundColor(.secondary)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
+            .iosdpiGlassCard(cornerRadius: 14, interactive: true)
         } header: {
             Text("Strategy")
         } footer: {
@@ -147,6 +167,7 @@ struct ContentView: View {
             }
             .padding(.vertical, 4)
         }
+        .iosdpiGlassCard(cornerRadius: 16)
     }
 
     private var keepAliveSection: some View {
@@ -165,6 +186,7 @@ struct ContentView: View {
         } footer: {
             Text("Plays a silent audio loop so iOS keeps the proxy alive while you use another app. It mixes with your music and never ducks it. This is a sideloading convenience — App Store review would reject it — and it can be switched off at any time.")
         }
+        .iosdpiGlassCard(cornerRadius: 16)
     }
 
     private var toolsSection: some View {
@@ -175,6 +197,7 @@ struct ContentView: View {
                 Label("Strategy Tester", systemImage: "checkmark.seal")
             }
         }
+        .iosdpiGlassCard(cornerRadius: 16)
     }
 
     private var logSection: some View {

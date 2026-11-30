@@ -30,7 +30,13 @@ struct CleanCard: ViewModifier {
 
 /// A native button style - uses native .glass on iOS 26+, clean fallback otherwise.
 struct NativeGlassButtonStyle: ButtonStyle {
+    let prominent: Bool
     let tint: Color?
+
+    init(prominent: Bool = true, tint: Color? = nil) {
+        self.prominent = prominent
+        self.tint = tint
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

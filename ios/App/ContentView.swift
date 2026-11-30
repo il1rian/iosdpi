@@ -5,6 +5,7 @@ struct ContentView: View {
     @ObservedObject var model: AppModel
 
     @State private var showingCustomTuning = false
+    @State private var showingSetupGuide = false
     @State private var logsExpanded = false
     @State private var copiedLabel: String?
 
@@ -35,14 +36,17 @@ struct ContentView: View {
             .sheet(isPresented: $showingCustomTuning) {
                 CustomTuningView(model: model)
             }
+            .sheet(isPresented: $showingSetupGuide) {
+                SetupGuideView(model: model)
+            }
             // Floating bottom control bar with native Liquid Glass
             .safeAreaInset(edge: .bottom) {
                 FloatingControlBar(
                     isRunning: model.isRunning,
                     onStart: { model.start() },
                     onStop: { model.stop() },
-                    onStrategyTest: { model.runStrategyTests(urls: ["https://example.com"], presets: [.tlsRecordSplit, .ttlDisorderFast, .tcpSplit, .tlsTcpSplit]) },
-                    onSetupGuide: { /* Navigate to setup guide */ },
+                    onStrategyTest: { model.runStrategyTests(urls: ["https://example.com"], presets: [.tlsRecordSplit, .ttlDisorderFast, .tlsTcpSplit]) },
+                    onSetupGuide: { showingSetupGuide = true },
                     isTransitioning: model.isTransitioning
                 )
             }

@@ -119,7 +119,7 @@ typedef struct dpi_config {
     /* --- listeners ------------------------------------------------- */
     char bind_addr[64];        /* default "127.0.0.1"; "0.0.0.0" for LAN   */
     uint16_t http_port;        /* default 8080                              */
-    uint16_t socks_port;       /* default 1080                              */
+    uint16_t socks_port;       /* default 10808                             */
     uint16_t pac_port;         /* default 8081                              */
     bool enable_http;
     bool enable_socks;

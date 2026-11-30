@@ -95,7 +95,7 @@ This is a sideloading convenience, not an App Store feature; switch it off when
 you do not need it.
 
 **"Port already in use" or the engine will not start**
-Another app or an older iosdpi instance is holding 8080, 1080 or 8081. Stop the
+Another app or an older iosdpi instance is holding 8080, 10808 or 8081. Stop the
 other app, open **Custom tuning**, change the HTTP, SOCKS5 and PAC ports, and
 tap **Save**. Saving restarts the engine so the new listeners bind. All three
 ports must be different.

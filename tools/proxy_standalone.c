@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
     cfg.enable_socks = true;
     cfg.enable_pac = false;
     cfg.http_port = 8080;
-    cfg.socks_port = 1080;
+    cfg.socks_port = 10808;
     cfg.verbose = true;
 
     // Parse strategy flags from command line

@@ -908,7 +908,7 @@ void dpi_config_default(dpi_config_t *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     copy_cstr(cfg->bind_addr, sizeof(cfg->bind_addr), "127.0.0.1");
     cfg->http_port = 8080;
-    cfg->socks_port = 1080;
+    cfg->socks_port = 10808;
     cfg->pac_port = 8081;
     cfg->enable_http = true;
     cfg->enable_socks = true;

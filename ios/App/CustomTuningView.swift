@@ -141,7 +141,7 @@ struct CustomTuningView: View {
                     HStack {
                         Text("SOCKS5")
                         Spacer()
-                        TextField("1080", text: $socksPortText)
+                        TextField("10808", text: $socksPortText)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
                             .frame(maxWidth: 110)

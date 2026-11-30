@@ -34,7 +34,7 @@ final class AppModel: ObservableObject {
     @Published var httpPort: UInt16 = 8080 {
         didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
-    @Published var socksPort: UInt16 = 1080 {
+    @Published var socksPort: UInt16 = 10808 {
         didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
     @Published var pacPort: UInt16 = 8081 {
@@ -142,7 +142,7 @@ final class AppModel: ObservableObject {
            socks >= 1024 && socks <= 65535 {
             socksPort = socks
         } else {
-            socksPort = 1080
+            socksPort = 10808
         }
         
         if let pac = defaults.object(forKey: "pacPort") as? UInt16,
@@ -165,14 +165,14 @@ final class AppModel: ObservableObject {
     private func validatePorts() {
         // Clamp to valid range
         if httpPort < 1024 || httpPort > 65535 { httpPort = 8080 }
-        if socksPort < 1024 || socksPort > 65535 { socksPort = 1080 }
+        if socksPort < 1024 || socksPort > 65535 { socksPort = 10808 }
         if pacPort < 1024 || pacPort > 65535 { pacPort = 8081 }
         
         // Ensure distinct; if collision, reassign to defaults
         let ports = [httpPort, socksPort, pacPort]
         if Set(ports).count != 3 {
             httpPort = 8080
-            socksPort = 1080
+            socksPort = 10808
             pacPort = 8081
         }
         // Persist corrected values

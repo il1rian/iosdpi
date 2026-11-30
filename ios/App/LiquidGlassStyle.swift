@@ -94,6 +94,7 @@ struct NativeChipStyle: ViewModifier {
             .background(
                 Group {
                     if #available(iOS 26.0, *) {
+                        // Native iOS 26/27: use glassEffect with proper ShapeStyle
                         Capsule()
                             .fill(
                                 selected
@@ -134,8 +135,8 @@ extension View {
     }
 
     /// Apply native glass button style
-    func nativeGlassButton(cornerRadius: CGFloat = 12, tint: Color? = nil) -> some View {
-        buttonStyle(NativeGlassButtonStyle(tint: tint))
+    func nativeGlassButton() -> some View {
+        buttonStyle(NativeGlassButtonStyle())
     }
 
     /// Apply native chip styling (for preset chips, toggles)
@@ -239,82 +240,5 @@ struct FloatingControlBar: View {
                     .shadow(color: Color.black.opacity(0.05), radius: 2, x: 0, y: -1)
             )
         }
-    }
-}
-
-/// Clean card for content sections
-struct CleanCard: ViewModifier {
-    let cornerRadius: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-    }
-}
-
-/// Native chip for presets
-struct NativeChipStyle: ViewModifier {
-    let selected: Bool
-    let interactive: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                Group {
-                    if #available(iOS 26.0, *) {
-                        Capsule()
-                            .fill(
-                                selected
-                                ? AnyShapeStyle(Color.accentColor.opacity(0.25))
-                                : AnyShapeStyle(.ultraThinMaterial)
-                            )
-                            .glassEffect(.regular.tint(selected ? .accentColor : .clear).interactive(interactive), in: .capsule)
-                    } else {
-                        Capsule()
-                            .fill(selected ? Color.accentColor.opacity(0.15) : Color(.tertiarySystemGroupedBackground))
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(selected ? 0.3 : 0.25),
-                                            Color.white.opacity(selected ? 0.1 : 0.1),
-                                            Color.clear,
-                                            Color.black.opacity(0.06)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 0.5
-                                )
-                            )
-                            .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
-                    }
-                }
-            )
-    }
-}
-
-/// View extensions for clean usage
-extension View {
-    /// Apply clean native card styling (no glass on content)
-    func cleanCard(cornerRadius: CGFloat = 16) -> some View {
-        modifier(CleanCard(cornerRadius: cornerRadius))
-    }
-
-    /// Apply native glass button style
-    func nativeGlassButton() -> some View {
-        buttonStyle(NativeGlassButtonStyle())
-    }
-
-    /// Apply native chip styling (for preset chips, toggles)
-    func nativeChip(selected: Bool = false, interactive: Bool = true) -> some View {
-        modifier(NativeChipStyle(selected: selected, interactive: interactive))
     }
 }

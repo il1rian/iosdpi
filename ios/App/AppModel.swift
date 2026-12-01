@@ -1,9 +1,10 @@
 import Combine
 import Foundation
+import SwiftUI
 
 /// Mirrors `dpi_preset_t` from the C header. Raw values are part of the
 /// locked contract and must not be reordered.
-enum Preset: Int, CaseIterable, Identifiable {
+enum Preset: Int, CaseIterable, Identifiable, Sendable {
     case none = 0
     case tlsRecordSplit = 1
     case tlsTcpSplit = 2
@@ -20,6 +21,42 @@ enum Preset: Int, CaseIterable, Identifiable {
     }
 }
 
+/// Isolated log store so incoming engine logs only re-render the log console
+/// section instead of invalidating the entire main dashboard Form.
+@MainActor
+final class LogStore: ObservableObject {
+    @Published private(set) var entries: [LogEntry] = []
+
+    private var currentGeneration: UInt64 = 0
+    private let maxEntries = 500
+
+    func syncSnapshot(_ snapshot: [LogEntry], generation: UInt64) {
+        currentGeneration = generation
+        if snapshot.count > maxEntries {
+            entries = Array(snapshot.suffix(maxEntries))
+        } else {
+            entries = snapshot
+        }
+    }
+
+    func appendBatch(_ batch: [LogEntry], generation: UInt64) {
+        guard generation == currentGeneration, !batch.isEmpty else { return }
+        entries.append(contentsOf: batch)
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
+    }
+
+    func clear(newGeneration: UInt64) {
+        currentGeneration = newGeneration
+        entries.removeAll(keepingCapacity: false)
+    }
+
+    var joinedText: String {
+        entries.map(\.formattedLine).joined(separator: "\n")
+    }
+}
+
 /// Observable application state. All mutation happens on the main thread;
 /// the C engine is only touched through `CoreBridge`.
 @MainActor
@@ -29,7 +66,7 @@ final class AppModel: ObservableObject {
     @Published var isRunning = false
     @Published var isTransitioning = false
     @Published var statusText = "Stopped"
-    
+
     /// Listener ports. Persisted via UserDefaults; validated to 1024–65535 and distinct.
     @Published var httpPort: UInt16 = 8080 {
         didSet { if !isLoadingDefaults { savePortsToDefaults() } }
@@ -40,10 +77,15 @@ final class AppModel: ObservableObject {
     @Published var pacPort: UInt16 = 8081 {
         didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
-    @Published var stats = dpi_stats_t()
-    @Published var logs: [String] = []
+    @Published private(set) var stats = dpi_stats_t()
     @Published var selectedPreset: Preset = .tlsTcpSplit
-    
+
+    let logStore = LogStore()
+
+    var logs: [LogEntry] {
+        logStore.entries
+    }
+
     /// Guards UserDefaults writes during initialization so loading persisted ports
     /// doesn't trigger `didSet` -> `savePortsToDefaults()` and overwrite other keys.
     private var isLoadingDefaults = false
@@ -51,13 +93,13 @@ final class AppModel: ObservableObject {
     // MARK: - Tuning (mirrored from the C config)
 
     @Published var ttl: Int = 1
-    @Published var ttlDelayMs: Int = 5
-    @Published var chunkDelayMs: Int = 0
+    @Published var ttlDelayMs: Int = 2
+    @Published var chunkDelayMs: Int = 1
     @Published var tcpSplitCount: Int = 3
     @Published var tlsRecordCount: Int = 2
     @Published var splitOffset: Int = 0
     @Published var initialWaitMs: Int = 120
-    @Published var padTarget: Int = 512
+    @Published var padTarget: Int = 0
     @Published var padEnabled = false
     @Published var fastRetransmit = true
     @Published var httpHostMixCase = false
@@ -84,14 +126,21 @@ final class AppModel: ObservableObject {
 
     // MARK: - Strategy tester
 
-    @Published var testerResults: [TestResult] = []
-    @Published var isTesting = false
-    @Published var testerProgress = ""
+    @Published var testerURLs: [String] = ["https://example.com"]
+    @Published private(set) var testerResults: [TestResult] = []
+    @Published private(set) var isTesting = false
+    @Published private(set) var testerProgress = ""
+    @Published private(set) var testerCompletedCount = 0
+    @Published private(set) var testerTotalCount = 0
 
     // MARK: - Private
 
     private let keepAlive = BackgroundKeepAlive()
-    private var pollTimer: Timer?
+    private var pollTask: Task<Void, Never>?
+    private var testerTask: Task<Void, Never>?
+    private var activeTestID: UUID?
+    private var restoreConfigAfterTest: dpi_config_t?
+    private var isSceneBackgrounded = false
     private var strategyFlags: UInt32 = 0
 
     /// Mirrors `dpi_strategy_t` from the locked C header. The engine only acts
@@ -106,6 +155,13 @@ final class AppModel: ObservableObject {
         static let oob: UInt32 = 1 << 5
     }
 
+    private enum DefaultsKey {
+        static let httpPort = "httpPort"
+        static let socksPort = "socksPort"
+        static let pacPort = "pacPort"
+        static let testerURLs = "testerURLs"
+    }
+
     private static func setFlag(_ flags: UInt32, _ bit: UInt32, _ on: Bool) -> UInt32 {
         on ? (flags | bit) : (flags & ~bit)
     }
@@ -115,72 +171,103 @@ final class AppModel: ObservableObject {
         loadPortsFromDefaults()
         // Validate and correct if needed (e.g., first launch with invalid stored values).
         validatePorts()
+        loadTesterURLsFromDefaults()
 
-        CoreBridge.shared.onLog = { [weak self] line in
-            self?.appendLog(line)
+        let snapshot = CoreBridge.shared.attachLogHandler { [weak self] batch, generation in
+            self?.logStore.appendBatch(batch, generation: generation)
         }
+        logStore.syncSnapshot(snapshot.entries, generation: snapshot.generation)
 
-        applyPreset(.tlsTcpSplit)
+        configurePreset(.tlsTcpSplit)
         statusText = "Stopped"
     }
-    
+
+    deinit {
+        pollTask?.cancel()
+        testerTask?.cancel()
+    }
+
+    // MARK: - Persistence
+
+    private static func readPort(from defaults: UserDefaults, key: String, fallback: UInt16) -> UInt16 {
+        if let port = defaults.object(forKey: key) as? UInt16, (1024...65535).contains(port) {
+            return port
+        }
+        if let port = defaults.object(forKey: key) as? Int, (1024...65535).contains(port) {
+            return UInt16(port)
+        }
+        return fallback
+    }
+
     /// Load ports from UserDefaults. If unset or invalid, fall back to defaults.
     private func loadPortsFromDefaults() {
         isLoadingDefaults = true
         defer { isLoadingDefaults = false }
-        
+
         let defaults = UserDefaults.standard
-        
-        if let http = defaults.object(forKey: "httpPort") as? UInt16,
-           http >= 1024 && http <= 65535 {
-            httpPort = http
-        } else {
-            httpPort = 8080
-        }
-        
-        if let socks = defaults.object(forKey: "socksPort") as? UInt16,
-           socks >= 1024 && socks <= 65535 {
-            socksPort = socks
-        } else {
-            socksPort = 10808
-        }
-        
-        if let pac = defaults.object(forKey: "pacPort") as? UInt16,
-           pac >= 1024 && pac <= 65535 {
-            pacPort = pac
-        } else {
-            pacPort = 8081
-        }
+        httpPort = Self.readPort(from: defaults, key: DefaultsKey.httpPort, fallback: 8080)
+        socksPort = Self.readPort(from: defaults, key: DefaultsKey.socksPort, fallback: 10808)
+        pacPort = Self.readPort(from: defaults, key: DefaultsKey.pacPort, fallback: 8081)
     }
-    
+
     /// Save ports to UserDefaults.
     private func savePortsToDefaults() {
         let defaults = UserDefaults.standard
-        defaults.set(httpPort, forKey: "httpPort")
-        defaults.set(socksPort, forKey: "socksPort")
-        defaults.set(pacPort, forKey: "pacPort")
+        defaults.set(Int(httpPort), forKey: DefaultsKey.httpPort)
+        defaults.set(Int(socksPort), forKey: DefaultsKey.socksPort)
+        defaults.set(Int(pacPort), forKey: DefaultsKey.pacPort)
     }
-    
+
     /// Ensure ports are in valid range and distinct. Corrects and persists if needed.
     private func validatePorts() {
-        // Clamp to valid range
-        if httpPort < 1024 || httpPort > 65535 { httpPort = 8080 }
-        if socksPort < 1024 || socksPort > 65535 { socksPort = 10808 }
-        if pacPort < 1024 || pacPort > 65535 { pacPort = 8081 }
-        
-        // Ensure distinct; if collision, reassign to defaults
-        let ports = [httpPort, socksPort, pacPort]
-        if Set(ports).count != 3 {
+        isLoadingDefaults = true
+        var changed = false
+
+        if httpPort < 1024 || httpPort > 65535 {
+            httpPort = 8080
+            changed = true
+        }
+        if socksPort < 1024 || socksPort > 65535 {
+            socksPort = 10808
+            changed = true
+        }
+        if pacPort < 1024 || pacPort > 65535 {
+            pacPort = 8081
+            changed = true
+        }
+
+        if Set([httpPort, socksPort, pacPort]).count != 3 {
             httpPort = 8080
             socksPort = 10808
             pacPort = 8081
+            changed = true
         }
-        // Persist corrected values
-        savePortsToDefaults()
+        isLoadingDefaults = false
+
+        let defaults = UserDefaults.standard
+        if changed ||
+            defaults.object(forKey: DefaultsKey.httpPort) == nil ||
+            defaults.object(forKey: DefaultsKey.socksPort) == nil ||
+            defaults.object(forKey: DefaultsKey.pacPort) == nil {
+            savePortsToDefaults()
+        }
     }
 
-    deinit {
-        pollTimer?.invalidate()
+    private func loadTesterURLsFromDefaults() {
+        if let saved = UserDefaults.standard.stringArray(forKey: DefaultsKey.testerURLs) {
+            let cleaned = saved
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !cleaned.isEmpty {
+                testerURLs = cleaned
+                return
+            }
+        }
+        testerURLs = ["https://example.com"]
+    }
+
+    private func saveTesterURLsToDefaults() {
+        UserDefaults.standard.set(testerURLs, forKey: DefaultsKey.testerURLs)
     }
 
     // MARK: - Derived UI values
@@ -208,82 +295,145 @@ final class AppModel: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    // MARK: - Scene lifecycle
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            isSceneBackgrounded = true
+            stopPolling()
+        case .active:
+            isSceneBackgrounded = false
+            if isRunning && !isTransitioning {
+                startPolling()
+            }
+        case .inactive:
+            break
+        @unknown default:
+            break
+        }
+    }
+
     // MARK: - Start / stop
 
     func start() {
         guard !isRunning, !isTransitioning else { return }
         isTransitioning = true
         statusText = "Starting…"
+        let config = buildConfig()
 
-        let rc = CoreBridge.shared.start(config: buildConfig())
-        if rc == 0 {
-            isRunning = true
-            statusText = "Running"
-            refreshPorts()
-            startPolling()
-            CoreBridge.shared.note("Engine started on 127.0.0.1 — HTTP \(httpPort), SOCKS5 \(socksPort), PAC \(pacPort)")
-            if keepAliveEnabled && !keepAliveActive {
-                startKeepAlive()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let rc = await CoreBridge.shared.startAsync(config: config)
+            self.isTransitioning = false
+            if rc == 0 {
+                self.isRunning = true
+                self.statusText = "Running"
+                self.refreshPorts()
+                let current = self.buildConfig()
+                if current.flags != config.flags || current.preset != config.preset {
+                    self.pushLiveConfig()
+                }
+                if !self.isSceneBackgrounded {
+                    self.startPolling()
+                }
+                CoreBridge.shared.note(
+                    "Engine started on 127.0.0.1 — HTTP \(self.httpPort), SOCKS5 \(self.socksPort), PAC \(self.pacPort)"
+                )
+                if self.keepAliveEnabled && !self.keepAliveActive {
+                    self.startKeepAlive()
+                }
+                Haptics.notify(.success)
+            } else {
+                self.isRunning = false
+                self.statusText = "Start failed: \(Self.errnoText(rc))"
+                CoreBridge.shared.note("Engine start failed: \(Self.errnoText(rc))")
+                Haptics.notify(.error)
             }
-        } else {
-            isRunning = false
-            statusText = "Start failed: \(Self.errnoText(rc))"
-            CoreBridge.shared.note("Engine start failed: \(Self.errnoText(rc))")
         }
-        isTransitioning = false
     }
 
     func stop() {
         guard isRunning, !isTransitioning else { return }
+        cancelTesterForStateChange()
         isTransitioning = true
         statusText = "Stopping…"
-
-        let rc = CoreBridge.shared.stop()
         stopPolling()
-        isRunning = false
-        stats = dpi_stats_t()
-        if keepAliveActive {
-            keepAlive.stop()
-            keepAliveActive = false
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let rc = await CoreBridge.shared.stopAsync()
+            self.isTransitioning = false
+            self.isRunning = false
+            self.resetStatsIfNeeded()
+            if self.keepAliveActive {
+                self.keepAlive.stop()
+                self.keepAliveActive = false
+            }
+            if rc == 0 {
+                self.statusText = "Stopped"
+                CoreBridge.shared.note("Engine stopped")
+                Haptics.impact(.light)
+            } else {
+                self.statusText = "Stop returned \(Self.errnoText(rc))"
+                Haptics.notify(.error)
+            }
         }
-        if rc == 0 {
-            statusText = "Stopped"
-            CoreBridge.shared.note("Engine stopped")
-        } else {
-            statusText = "Stop returned \(Self.errnoText(rc))"
-        }
-        isTransitioning = false
     }
 
-    /// Stop + start so listener-port changes take effect.
+    /// Stop + start so listener-port and DNS server changes take effect.
     func restartForConfigChange() {
         guard isRunning else {
             statusText = "Configuration saved"
             return
         }
+        guard !isTransitioning else { return }
+
+        cancelTesterForStateChange()
         isTransitioning = true
         statusText = "Restarting…"
-        _ = CoreBridge.shared.stop()
         stopPolling()
+        let config = buildConfig()
 
-        let rc = CoreBridge.shared.start(config: buildConfig())
-        if rc == 0 {
-            isRunning = true
-            statusText = "Running"
-            refreshPorts()
-            startPolling()
-            CoreBridge.shared.note("Engine restarted with the new configuration")
-        } else {
-            isRunning = false
-            statusText = "Restart failed: \(Self.errnoText(rc))"
-            CoreBridge.shared.note("Engine restart failed: \(Self.errnoText(rc))")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let rc = await CoreBridge.shared.restartAsync(config: config)
+            self.isTransitioning = false
+            if rc == 0 {
+                self.isRunning = true
+                self.statusText = "Running"
+                self.refreshPorts()
+                if !self.isSceneBackgrounded {
+                    self.startPolling()
+                }
+                CoreBridge.shared.note("Engine restarted with the new configuration")
+                Haptics.notify(.success)
+            } else {
+                self.isRunning = false
+                self.resetStatsIfNeeded()
+                if self.keepAliveActive {
+                    self.keepAlive.stop()
+                    self.keepAliveActive = false
+                }
+                self.statusText = "Restart failed: \(Self.errnoText(rc))"
+                CoreBridge.shared.note("Engine restart failed: \(Self.errnoText(rc))")
+                Haptics.notify(.error)
+            }
         }
-        isTransitioning = false
     }
 
     // MARK: - Presets and config
 
     func applyPreset(_ preset: Preset) {
+        // Explicit preset choice supersedes any in-flight strategy tester restore.
+        cancelTesterForStateChange()
+        configurePreset(preset)
+        if isRunning && !isTransitioning {
+            pushLiveConfig()
+        }
+    }
+
+    private func configurePreset(_ preset: Preset) {
         if preset == .custom {
             selectedPreset = .custom
             return
@@ -292,13 +442,11 @@ final class AppModel: ObservableObject {
         _ = CoreBridge.shared.applyPreset(rawValue: preset.rawValue, to: &cfg)
         mirror(cfg)
         selectedPreset = preset
-        if isRunning {
-            pushLiveConfig()
-        }
     }
 
     /// Called by CustomTuningView after its draft values were copied back.
     func commitCustomTuning() {
+        cancelTesterForStateChange()
         selectedPreset = .custom
         restartForConfigChange()
     }
@@ -360,11 +508,11 @@ final class AppModel: ObservableObject {
         splitOffset = Int(cfg.split_offset)
         initialWaitMs = Int(cfg.initial_wait_ms)
         padTarget = Int(cfg.pad_target)
-        padEnabled = cfg.pad_enable
+        padEnabled = cfg.pad_enable || (cfg.flags & StrategyFlag.tlsPad) != 0
         fastRetransmit = cfg.fast_retransmit_tail
         httpHostMixCase = cfg.http_host_mix_case
         httpHostMixSpace = cfg.http_host_mix_space
-        oobInject = cfg.oob_inject
+        oobInject = cfg.oob_inject || (cfg.flags & StrategyFlag.oob) != 0
         verbose = cfg.verbose
         dnsServer = CoreBridge.shared.dnsServer(in: cfg)
         pacBypass = CoreBridge.shared.pacBypass(in: cfg)
@@ -378,6 +526,8 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshPorts() {
+        isLoadingDefaults = true
+        defer { isLoadingDefaults = false }
         let http = CoreBridge.shared.httpPort
         let socks = CoreBridge.shared.socksPort
         let pac = CoreBridge.shared.pacPort
@@ -390,40 +540,60 @@ final class AppModel: ObservableObject {
 
     private func startPolling() {
         stopPolling()
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshStats()
+        refreshStats()
+        pollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                self.refreshStats()
             }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        pollTimer = timer
-        Task { @MainActor [weak self] in
-            self?.refreshStats()
         }
     }
 
     private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        pollTask?.cancel()
+        pollTask = nil
     }
 
     private func refreshStats() {
-        guard isRunning else { return }
-        stats = CoreBridge.shared.stats()
+        guard isRunning, !isTransitioning else { return }
+        guard let latest = CoreBridge.shared.statsIfAvailable() else { return }
+        guard !Self.statsEqual(stats, latest) else { return }
+        stats = latest
+    }
+
+    private func resetStatsIfNeeded() {
+        let zero = dpi_stats_t()
+        if !Self.statsEqual(stats, zero) {
+            stats = zero
+        }
+    }
+
+    private static func statsEqual(_ lhs: dpi_stats_t, _ rhs: dpi_stats_t) -> Bool {
+        lhs.connections_total == rhs.connections_total &&
+        lhs.connections_active == rhs.connections_active &&
+        lhs.connections_failed == rhs.connections_failed &&
+        lhs.bytes_up == rhs.bytes_up &&
+        lhs.bytes_down == rhs.bytes_down &&
+        lhs.desync_applied == rhs.desync_applied &&
+        lhs.tls_sni_parsed == rhs.tls_sni_parsed &&
+        lhs.tls_rec_split_applied == rhs.tls_rec_split_applied &&
+        lhs.tcp_split_applied == rhs.tcp_split_applied &&
+        lhs.ttl_disorder_applied == rhs.ttl_disorder_applied &&
+        lhs.http_rewritten == rhs.http_rewritten &&
+        lhs.dns_cache_hits == rhs.dns_cache_hits &&
+        lhs.dns_cache_misses == rhs.dns_cache_misses &&
+        lhs.dns_failures == rhs.dns_failures &&
+        lhs.dns_queries == rhs.dns_queries &&
+        lhs.timeouts == rhs.timeouts &&
+        lhs.start_unix == rhs.start_unix
     }
 
     // MARK: - Logs
 
     func clearLogs() {
-        logs.removeAll()
-        CoreBridge.shared.clearLogs()
-    }
-
-    private func appendLog(_ line: String) {
-        logs.append(line)
-        if logs.count > 500 {
-            logs.removeFirst(logs.count - 500)
-        }
+        let generation = CoreBridge.shared.clearLogs()
+        logStore.clear(newGeneration: generation)
     }
 
     // MARK: - Keep-alive
@@ -442,8 +612,48 @@ final class AppModel: ObservableObject {
 
     // MARK: - Strategy tester
 
+    @discardableResult
+    func addTesterURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "Enter a URL to add."
+        }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            return "Enter a valid http:// or https:// URL."
+        }
+        let canonical = components.string ?? candidate
+        if testerURLs.contains(where: { $0.caseInsensitiveCompare(canonical) == .orderedSame }) {
+            return "URL is already in the list."
+        }
+        testerURLs.append(canonical)
+        saveTesterURLsToDefaults()
+        return nil
+    }
+
+    func removeTesterURLs(at offsets: IndexSet) {
+        guard !isTesting else { return }
+        testerURLs.remove(atOffsets: offsets)
+        saveTesterURLsToDefaults()
+    }
+
+    func removeTesterURL(_ url: String) {
+        guard !isTesting else { return }
+        testerURLs.removeAll { $0 == url }
+        saveTesterURLsToDefaults()
+    }
+
+    func resetTesterURLs() {
+        guard !isTesting else { return }
+        testerURLs = ["https://example.com"]
+        saveTesterURLsToDefaults()
+    }
+
     func runStrategyTests(urls: [String], presets: [Preset]) {
-        guard isRunning else {
+        guard isRunning, !isTransitioning else {
             statusText = "Start the engine before running the tester"
             return
         }
@@ -455,30 +665,73 @@ final class AppModel: ObservableObject {
         let chosen = presets.isEmpty ? Preset.allCases : presets
         guard !cleaned.isEmpty, !chosen.isEmpty else { return }
 
+        let testID = UUID()
+        let snapshotConfig = buildConfig()
+        activeTestID = testID
+        restoreConfigAfterTest = snapshotConfig
         isTesting = true
         testerResults = []
+        testerCompletedCount = 0
+        testerTotalCount = chosen.count * cleaned.count
         testerProgress = "Starting…"
 
-        let tester = StrategyTester(baseConfig: buildConfig())
+        let tester = StrategyTester(baseConfig: snapshotConfig)
         let proxyPort = httpPort
 
-        Task { @MainActor [weak self] in
-            guard let self = self else { return }
+        testerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             let results = await tester.run(
                 urls: cleaned,
                 presets: chosen,
                 proxyPort: proxyPort,
                 onProgress: { [weak self] completed, total, message in
-                    self?.testerProgress = "\(completed)/\(total) · \(message)"
+                    guard let self, self.activeTestID == testID else { return }
+                    self.testerCompletedCount = completed
+                    self.testerTotalCount = total
+                    self.testerProgress = "\(completed)/\(total) · \(message)"
                 },
                 onResult: { [weak self] result in
-                    self?.testerResults.append(result)
+                    guard let self, self.activeTestID == testID else { return }
+                    self.testerResults.append(result)
                 }
             )
-            self.testerResults = results
+
+            guard self.activeTestID == testID else { return }
+
+            if let original = self.restoreConfigAfterTest, self.isRunning {
+                _ = CoreBridge.shared.update(config: original)
+            }
+            self.activeTestID = nil
+            self.restoreConfigAfterTest = nil
+            self.testerTask = nil
             self.isTesting = false
-            let passed = results.filter { $0.passed }.count
-            self.testerProgress = "Finished: \(passed)/\(results.count) passed"
+            self.testerResults = results
+
+            if Task.isCancelled {
+                self.testerProgress = "Stopped (\(results.count)/\(self.testerTotalCount) completed)"
+            } else {
+                let passed = results.filter(\.passed).count
+                self.testerCompletedCount = self.testerTotalCount
+                self.testerProgress = "Finished: \(passed)/\(results.count) passed"
+                Haptics.notify(passed > 0 ? .success : .warning)
+            }
+        }
+    }
+
+    func stopStrategyTests() {
+        guard isTesting else { return }
+        testerTask?.cancel()
+        Haptics.impact(.light)
+    }
+
+    private func cancelTesterForStateChange() {
+        activeTestID = nil
+        restoreConfigAfterTest = nil
+        if isTesting {
+            testerTask?.cancel()
+            testerTask = nil
+            isTesting = false
+            testerProgress = "Stopped"
         }
     }
 

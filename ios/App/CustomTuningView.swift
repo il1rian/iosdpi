@@ -1,11 +1,19 @@
 import SwiftUI
-import UIKit
 
 /// Draft-based editor: every control edits local state, Save copies it into
-/// AppModel, Cancel leaves the model untouched (except for the preset marker).
+/// AppModel and marks the preset Custom, Cancel or swipe-dismiss leaves AppModel untouched.
 struct CustomTuningView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable {
+        case dnsServer
+        case pacBypass
+        case httpPort
+        case socksPort
+        case pacPort
+    }
 
     @State private var ttl: Int
     @State private var ttlDelayMs: Int
@@ -26,8 +34,6 @@ struct CustomTuningView: View {
     @State private var httpPortText: String
     @State private var socksPortText: String
     @State private var pacPortText: String
-    @State private var errorText: String?
-    @State private var originalPreset: Preset
 
     init(model: AppModel) {
         self.model = model
@@ -50,30 +56,41 @@ struct CustomTuningView: View {
         _httpPortText = State(initialValue: "\(model.httpPort)")
         _socksPortText = State(initialValue: "\(model.socksPort)")
         _pacPortText = State(initialValue: "\(model.pacPort)")
-        _errorText = State(initialValue: nil)
-        _originalPreset = State(initialValue: model.selectedPreset)
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Stepper("TTL: \(ttl)", value: $ttl, in: 1...6)
-                    Stepper("TTL delay: \(ttlDelayMs) ms", value: $ttlDelayMs, in: 1...20)
-                    Stepper("Chunk delay: \(chunkDelayMs) ms", value: $chunkDelayMs, in: 0...10)
-                    Stepper("TCP split count: \(tcpSplitCount)", value: $tcpSplitCount, in: 2...12)
-                    Stepper("TLS record count: \(tlsRecordCount)", value: $tlsRecordCount, in: 2...4)
-                    Stepper("Initial wait: \(initialWaitMs) ms", value: $initialWaitMs, in: 0...1000, step: 10)
+                    Stepper(value: $ttl, in: 1...6) {
+                        Text("TTL: \(ttl)").monospacedDigit()
+                    }
+                    Stepper(value: $ttlDelayMs, in: 1...20) {
+                        Text("TTL delay: \(ttlDelayMs) ms").monospacedDigit()
+                    }
+                    Stepper(value: $chunkDelayMs, in: 0...10) {
+                        Text("Chunk delay: \(chunkDelayMs) ms").monospacedDigit()
+                    }
+                    Stepper(value: $tcpSplitCount, in: 2...12) {
+                        Text("TCP split count: \(tcpSplitCount)").monospacedDigit()
+                    }
+                    Stepper(value: $tlsRecordCount, in: 2...4) {
+                        Text("TLS record count: \(tlsRecordCount)").monospacedDigit()
+                    }
+                    Stepper(value: $initialWaitMs, in: 10...1000, step: 10) {
+                        Text("Initial wait: \(initialWaitMs) ms").monospacedDigit()
+                    }
                 } header: {
                     Text("Split tuning")
                 } footer: {
-                    Text("TCP split count is clamped by the core to \(12) chunks. TLS record count splits the ClientHello into 2–4 valid records.")
+                    Text("TCP split count is clamped by the core to 12 chunks. TLS record count splits the ClientHello into 2–4 valid records.")
                 }
 
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(splitOffset == 0 ? "Split offset: auto (SNI midpoint)" : "Split offset: \(splitOffset)")
                             .font(.subheadline)
+                            .monospacedDigit()
                         Slider(
                             value: Binding(
                                 get: { Double(splitOffset) },
@@ -86,6 +103,7 @@ struct CustomTuningView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(padTarget == 0 ? "Pad target: auto (512)" : "Pad target: \(padTarget) bytes")
                             .font(.subheadline)
+                            .monospacedDigit()
                         Slider(
                             value: Binding(
                                 get: { Double(padTarget) },
@@ -113,6 +131,8 @@ struct CustomTuningView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.numbersAndPunctuation)
+                        .submitLabel(.done)
+                        .focused($focusedField, equals: .dnsServer)
                 } header: {
                     Text("DNS server")
                 } footer: {
@@ -123,6 +143,8 @@ struct CustomTuningView: View {
                     TextField("localhost,127.0.0.1", text: $pacBypass)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .focused($focusedField, equals: .pacBypass)
                 } header: {
                     Text("PAC bypass list")
                 } footer: {
@@ -130,29 +152,35 @@ struct CustomTuningView: View {
                 }
 
                 Section {
-                    HStack {
-                        Text("HTTP")
-                        Spacer()
-                        TextField("8080", text: $httpPortText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 110)
-                    }
-                    HStack {
-                        Text("SOCKS5")
-                        Spacer()
-                        TextField("10808", text: $socksPortText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 110)
-                    }
-                    HStack {
-                        Text("PAC")
-                        Spacer()
-                        TextField("8081", text: $pacPortText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 110)
+                    PortFieldRow(
+                        label: "HTTP",
+                        placeholder: "8080",
+                        text: $httpPortText,
+                        isValid: parsedHTTPPort != nil,
+                        focus: $focusedField,
+                        field: .httpPort
+                    )
+                    PortFieldRow(
+                        label: "SOCKS5",
+                        placeholder: "10808",
+                        text: $socksPortText,
+                        isValid: parsedSOCKSPort != nil,
+                        focus: $focusedField,
+                        field: .socksPort
+                    )
+                    PortFieldRow(
+                        label: "PAC",
+                        placeholder: "8081",
+                        text: $pacPortText,
+                        isValid: parsedPACPort != nil,
+                        focus: $focusedField,
+                        field: .pacPort
+                    )
+
+                    if let validationError = portValidationError {
+                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
                     }
                 } header: {
                     Text("Listener ports")
@@ -160,26 +188,26 @@ struct CustomTuningView: View {
                     Text("1024–65535, all different. Saving while the engine is running restarts it so the new listeners bind.")
                 }
 
-                if let errorText = errorText {
-                    Section {
-                        Text(errorText)
-                            .font(.footnote)
-                            .foregroundColor(.red)
-                    }
-                }
-
                 Section {
-                    Text("Any edit marks the preset as Custom. Save applies the tuning (and restarts the engine if it is running); Cancel discards the draft and restores the previous preset.")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+                    Button(role: .destructive) {
+                        resetToDefaults()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label("Reset Defaults", systemImage: "arrow.counterclockwise")
+                            Spacer()
+                        }
+                    }
+                } footer: {
+                    Text("Restores engine defaults and ports 8080 / 10808 / 8081 in this draft. Tap Save to apply, or Cancel to discard.")
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Custom tuning")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        model.selectedPreset = originalPreset
                         dismiss()
                     }
                 }
@@ -187,47 +215,96 @@ struct CustomTuningView: View {
                     Button("Save") {
                         save()
                     }
+                    .disabled(validatedPorts == nil || model.isTransitioning)
                 }
-            }
-            .onChange(of: draftSignature) { _ in
-                if model.selectedPreset != .custom {
-                    model.selectedPreset = .custom
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        focusedField = nil
+                    }
                 }
             }
         }
     }
 
-    private var draftSignature: String {
-        [
-            "\(ttl)", "\(ttlDelayMs)", "\(chunkDelayMs)", "\(tcpSplitCount)",
-            "\(tlsRecordCount)", "\(splitOffset)", "\(initialWaitMs)", "\(padTarget)",
-            "\(padEnabled)", "\(fastRetransmit)", "\(httpHostMixCase)",
-            "\(httpHostMixSpace)", "\(oobInject)", "\(verbose)",
-            dnsServer, pacBypass, httpPortText, socksPortText, pacPortText
-        ].joined(separator: "|")
+    private var parsedHTTPPort: UInt16? {
+        Self.parsePort(httpPortText)
+    }
+
+    private var parsedSOCKSPort: UInt16? {
+        Self.parsePort(socksPortText)
+    }
+
+    private var parsedPACPort: UInt16? {
+        Self.parsePort(pacPortText)
+    }
+
+    private var portValidationError: String? {
+        if parsedHTTPPort == nil {
+            return "HTTP port must be a number between 1024 and 65535."
+        }
+        if parsedSOCKSPort == nil {
+            return "SOCKS5 port must be a number between 1024 and 65535."
+        }
+        if parsedPACPort == nil {
+            return "PAC port must be a number between 1024 and 65535."
+        }
+        if let http = parsedHTTPPort, let socks = parsedSOCKSPort, let pac = parsedPACPort,
+           Set([http, socks, pac]).count != 3 {
+            return "HTTP, SOCKS5, and PAC ports must all be different."
+        }
+        return nil
+    }
+
+    private var validatedPorts: (http: UInt16, socks: UInt16, pac: UInt16)? {
+        guard let http = parsedHTTPPort,
+              let socks = parsedSOCKSPort,
+              let pac = parsedPACPort,
+              Set([http, socks, pac]).count == 3 else {
+            return nil
+        }
+        return (http, socks, pac)
+    }
+
+    private static func parsePort(_ raw: String) -> UInt16? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let port = UInt16(trimmed), (1024...65535).contains(port) else {
+            return nil
+        }
+        return port
+    }
+
+    private func resetToDefaults() {
+        focusedField = nil
+        let defaults = CoreBridge.shared.makeDefaultConfig()
+        ttl = Int(defaults.ttl)
+        ttlDelayMs = Int(defaults.ttl_delay_ms)
+        chunkDelayMs = Int(defaults.chunk_delay_ms)
+        tcpSplitCount = Int(defaults.tcp_split_count)
+        tlsRecordCount = Int(defaults.tls_record_count)
+        splitOffset = Int(defaults.split_offset)
+        initialWaitMs = Int(defaults.initial_wait_ms)
+        padTarget = Int(defaults.pad_target)
+        padEnabled = defaults.pad_enable
+        fastRetransmit = defaults.fast_retransmit_tail
+        httpHostMixCase = defaults.http_host_mix_case
+        httpHostMixSpace = defaults.http_host_mix_space
+        oobInject = defaults.oob_inject
+        verbose = defaults.verbose
+        dnsServer = CoreBridge.shared.dnsServer(in: defaults)
+        pacBypass = CoreBridge.shared.pacBypass(in: defaults)
+        httpPortText = "\(defaults.http_port)"
+        socksPortText = "\(defaults.socks_port)"
+        pacPortText = "\(defaults.pac_port)"
+        Haptics.impact(.light)
     }
 
     private func save() {
-        errorText = nil
-        guard let http = UInt16(httpPortText.trimmingCharacters(in: .whitespaces)),
-              http >= 1024 else {
-            errorText = "HTTP port must be a number between 1024 and 65535."
+        guard let ports = validatedPorts else {
+            Haptics.notify(.error)
             return
         }
-        guard let socks = UInt16(socksPortText.trimmingCharacters(in: .whitespaces)),
-              socks >= 1024 else {
-            errorText = "SOCKS5 port must be a number between 1024 and 65535."
-            return
-        }
-        guard let pac = UInt16(pacPortText.trimmingCharacters(in: .whitespaces)),
-              pac >= 1024 else {
-            errorText = "PAC port must be a number between 1024 and 65535."
-            return
-        }
-        guard Set([http, socks, pac]).count == 3 else {
-            errorText = "HTTP, SOCKS5 and PAC ports must all be different."
-            return
-        }
+        focusedField = nil
 
         model.ttl = ttl
         model.ttlDelayMs = ttlDelayMs
@@ -243,12 +320,39 @@ struct CustomTuningView: View {
         model.httpHostMixSpace = httpHostMixSpace
         model.oobInject = oobInject
         model.verbose = verbose
-        model.dnsServer = dnsServer.trimmingCharacters(in: .whitespaces)
-        model.pacBypass = pacBypass.trimmingCharacters(in: .whitespaces)
-        model.httpPort = http
-        model.socksPort = socks
-        model.pacPort = pac
+        model.dnsServer = dnsServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.pacBypass = pacBypass.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.httpPort = ports.http
+        model.socksPort = ports.socks
+        model.pacPort = ports.pac
         model.commitCustomTuning()
+        if !model.isRunning {
+            Haptics.notify(.success)
+        }
         dismiss()
+    }
+}
+
+private struct PortFieldRow<Field: Hashable>: View {
+    let label: String
+    let placeholder: String
+    @Binding var text: String
+    let isValid: Bool
+    var focus: FocusState<Field?>.Binding
+    let field: Field
+
+    var body: some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField(placeholder, text: $text)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .font(.system(.body, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(isValid ? Color.primary : Color.red)
+                .frame(maxWidth: 110)
+                .focused(focus, equals: field)
+        }
     }
 }

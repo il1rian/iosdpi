@@ -1,5 +1,24 @@
 import Foundation
 
+struct LogEntry: Identifiable, Equatable, Sendable {
+    enum Level: String, Sendable {
+        case trace = "TRACE"
+        case debug = "DEBUG"
+        case info = "INFO"
+        case warn = "WARN"
+        case error = "ERROR"
+    }
+
+    let id: UInt64
+    let timestamp: String
+    let level: Level
+    let message: String
+
+    var formattedLine: String {
+        "\(timestamp) [\(level.rawValue)] \(message)"
+    }
+}
+
 /// C log callback. This MUST be a top-level function with no captures so Swift
 /// can hand its address to `dpicore_create`.
 private func dpiLogTrampoline(level: dpi_log_level_t,
@@ -14,7 +33,7 @@ private func dpiLogTrampoline(level: dpi_log_level_t,
 /// The single Swift facade over the C engine. All engine calls and all
 /// fixed-size string helpers live here so the rest of the app never has to
 /// deal with C tuples or opaque pointers.
-final class CoreBridge {
+final class CoreBridge: @unchecked Sendable {
     static let shared = CoreBridge()
 
     /// NULL unless the engine was created and started successfully.
@@ -22,12 +41,15 @@ final class CoreBridge {
 
     private let stateLock = NSLock()
     private let logLock = NSLock()
-    private var ring: [String] = []
+    private let lifecycleQueue = DispatchQueue(label: "com.iosdpi.core.lifecycle", qos: .userInitiated)
+    private var ring: [LogEntry] = []
+    private var pendingEntries: [LogEntry] = []
+    private var flushScheduled = false
+    private var nextLogID: UInt64 = 1
+    private var logGeneration: UInt64 = 0
     private let ringLimit = 500
     private var lastConfig: dpi_config_t?
-
-    /// Called on the main queue for every log line.
-    var onLog: ((String) -> Void)?
+    private var logHandler: (@MainActor @Sendable ([LogEntry], UInt64) -> Void)?
 
     private init() {}
 
@@ -69,6 +91,33 @@ final class CoreBridge {
         return rc
     }
 
+    /// Non-blocking lifecycle helpers serialized off the main thread so
+    /// pthread_join on DNS/engine threads never stalls UI rendering.
+    func startAsync(config: dpi_config_t) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            lifecycleQueue.async {
+                continuation.resume(returning: self.start(config: config))
+            }
+        }
+    }
+
+    func stopAsync() async -> Int32 {
+        await withCheckedContinuation { continuation in
+            lifecycleQueue.async {
+                continuation.resume(returning: self.stop())
+            }
+        }
+    }
+
+    func restartAsync(config: dpi_config_t) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            lifecycleQueue.async {
+                _ = self.stop()
+                continuation.resume(returning: self.start(config: config))
+            }
+        }
+    }
+
     /// Live strategy update. Listener ports cannot change while running.
     @discardableResult
     func update(config: dpi_config_t) -> Int32 {
@@ -98,6 +147,17 @@ final class CoreBridge {
             _ = dpicore_get_stats(handle, &st)
         }
         stateLock.unlock()
+        return st
+    }
+
+    /// Non-blocking stats read for the UI poll timer; returns nil if a
+    /// lifecycle transition currently holds `stateLock`.
+    func statsIfAvailable() -> dpi_stats_t? {
+        guard stateLock.try() else { return nil }
+        defer { stateLock.unlock() }
+        guard let handle = core else { return nil }
+        var st = dpi_stats_t()
+        _ = dpicore_get_stats(handle, &st)
         return st
     }
 
@@ -187,19 +247,57 @@ final class CoreBridge {
 
     // MARK: - Log ring
 
+    func attachLogHandler(
+        _ handler: @escaping @MainActor @Sendable ([LogEntry], UInt64) -> Void
+    ) -> (entries: [LogEntry], generation: UInt64) {
+        logLock.lock()
+        logHandler = handler
+        pendingEntries.removeAll(keepingCapacity: true)
+        flushScheduled = false
+        let snapshot = ring
+        let generation = logGeneration
+        logLock.unlock()
+        return (snapshot, generation)
+    }
+
     func receiveLog(level: dpi_log_level_t, text: String) {
-        let tag: String
+        let mappedLevel: LogEntry.Level
         switch level.rawValue {
-        case 0: tag = "TRACE"
-        case 1: tag = "DEBUG"
-        case 2: tag = "INFO"
-        case 3: tag = "WARN"
-        default: tag = "ERROR"
+        case 0: mappedLevel = .trace
+        case 1: mappedLevel = .debug
+        case 2: mappedLevel = .info
+        case 3: mappedLevel = .warn
+        default: mappedLevel = .error
         }
-        let line = "\(CoreBridge.logTimeFormatter.string(from: Date())) [\(tag)] \(text)"
-        appendToRing(line)
-        DispatchQueue.main.async { [weak self] in
-            self?.onLog?(line)
+
+        var shouldSchedule = false
+        logLock.lock()
+        let timestamp = CoreBridge.logTimeFormatter.string(from: Date())
+        let entry = LogEntry(
+            id: nextLogID,
+            timestamp: timestamp,
+            level: mappedLevel,
+            message: text
+        )
+        nextLogID &+= 1
+        ring.append(entry)
+        if ring.count > ringLimit {
+            ring.removeFirst(ring.count - ringLimit)
+        }
+        pendingEntries.append(entry)
+        if pendingEntries.count > ringLimit {
+            pendingEntries.removeFirst(pendingEntries.count - ringLimit)
+        }
+        if !flushScheduled, logHandler != nil {
+            flushScheduled = true
+            shouldSchedule = true
+        }
+        logLock.unlock()
+
+        if shouldSchedule {
+            Task { @MainActor [weak self] in
+                self?.flushPendingLogs()
+            }
         }
     }
 
@@ -208,25 +306,36 @@ final class CoreBridge {
         receiveLog(level: dpi_log_level_t(rawValue: dpi_log_level_t.RawValue(2)), text: text)
     }
 
-    func snapshotLogs() -> [String] {
+    func snapshotLogs() -> [LogEntry] {
         logLock.lock()
         defer { logLock.unlock() }
         return ring
     }
 
-    func clearLogs() {
+    @discardableResult
+    func clearLogs() -> UInt64 {
         logLock.lock()
-        ring.removeAll()
+        ring.removeAll(keepingCapacity: false)
+        pendingEntries.removeAll(keepingCapacity: false)
+        flushScheduled = false
+        logGeneration &+= 1
+        let generation = logGeneration
         logLock.unlock()
+        return generation
     }
 
-    private func appendToRing(_ line: String) {
+    @MainActor
+    private func flushPendingLogs() {
         logLock.lock()
-        ring.append(line)
-        if ring.count > ringLimit {
-            ring.removeFirst(ring.count - ringLimit)
-        }
+        let batch = pendingEntries
+        let generation = logGeneration
+        let handler = logHandler
+        pendingEntries.removeAll(keepingCapacity: true)
+        flushScheduled = false
         logLock.unlock()
+
+        guard !batch.isEmpty, let handler = handler else { return }
+        handler(batch, generation)
     }
 
     private static let logTimeFormatter: DateFormatter = {

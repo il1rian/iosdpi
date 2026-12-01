@@ -1,8 +1,11 @@
 import SwiftUI
-import UIKit
 
 struct SetupGuideView: View {
     @ObservedObject var model: AppModel
+    var isPresentedAsSheet = false
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copiedTitle: String?
 
     var body: some View {
         Form {
@@ -19,10 +22,10 @@ struct SetupGuideView: View {
             }
 
             Section("Values to copy") {
-                CopyRow(title: "PAC URL", value: model.pacURL)
-                CopyRow(title: "Server", value: "127.0.0.1")
-                CopyRow(title: "HTTP port", value: "\(model.httpPort)")
-                CopyRow(title: "SOCKS5 port", value: "\(model.socksPort)")
+                CopyableValueRow(title: "PAC URL", value: model.pacURL, copiedTitle: $copiedTitle)
+                CopyableValueRow(title: "Server", value: "127.0.0.1", copiedTitle: $copiedTitle)
+                CopyableValueRow(title: "HTTP port", value: "\(model.httpPort)", copiedTitle: $copiedTitle)
+                CopyableValueRow(title: "SOCKS5 port", value: "\(model.socksPort)", copiedTitle: $copiedTitle)
             }
 
             Section {
@@ -39,19 +42,31 @@ struct SetupGuideView: View {
                 DisclosureGroup("Port already in use") {
                     Text("Another app, or a previous instance of iosdpi, is holding the port. Stop it, then open Custom tuning, change the HTTP, SOCKS5 and PAC ports, and tap Save. Saving restarts the engine so the new listeners bind.")
                         .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 DisclosureGroup("Some apps still fail") {
                     Text("Apps that pin certificates, use their own networking stack, or ignore the system proxy can still fail. This is expected: the bypass works at the TCP/TLS record layer, not by installing a trusted certificate. Safari and ordinary apps are the best test.")
                         .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 DisclosureGroup("The app stops when I switch apps") {
                     Text("iOS suspends background apps. Turn on Background keep-alive on the main screen. It plays a silent audio loop so the proxy keeps running; it mixes with your music and can be turned off.")
                         .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .navigationTitle("Setup Guide")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isPresentedAsSheet {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -63,55 +78,15 @@ private struct StepRow: View {
         HStack(alignment: .top, spacing: 10) {
             Text("\(number)")
                 .font(.caption.bold())
-                .foregroundColor(.accentColor)
+                .monospacedDigit()
+                .foregroundStyle(Color.accentColor)
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(Color.accentColor.opacity(0.15)))
             Text(text)
                 .font(.subheadline)
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
-    }
-}
-
-private struct CopyRow: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(value)
-                    .font(.system(.body, design: .monospaced))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            Spacer()
-            CopyButton(value: value, label: title)
-        }
-    }
-}
-
-private struct CopyButton: View {
-    let value: String
-    let label: String
-    @State private var copied = false
-
-    var body: some View {
-        Button {
-            UIPasteboard.general.string = value
-            copied = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                copied = false
-            }
-        } label: {
-            Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc")
-                .foregroundColor(copied ? .green : .accentColor)
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Copy \(label)")
     }
 }

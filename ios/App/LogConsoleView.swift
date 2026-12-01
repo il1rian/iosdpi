@@ -1,24 +1,55 @@
 import SwiftUI
 import UIKit
 
-/// Collapsible, monospaced log console. The backing arrays are capped at 500
-/// lines by AppModel and CoreBridge, so the view can render them all.
+/// Collapsible, monospaced log console backed by identifiable monotonic entries
+/// capped by LogStore and CoreBridge.
 struct LogConsoleView: View {
-    let logs: [String]
+    let entries: [LogEntry]
     var onClear: (() -> Void)? = nil
+
+    @State private var copiedAll = false
+    @State private var copyToken = UUID()
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 12) {
                 Text("LOG")
                     .font(.caption2.bold())
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
+
                 Spacer()
+
+                Button {
+                    let text = entries.map(\.formattedLine).joined(separator: "\n")
+                    UIPasteboard.general.string = text
+                    Haptics.impact(.light)
+                    let token = UUID()
+                    copyToken = token
+                    copiedAll = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        if copyToken == token {
+                            copiedAll = false
+                        }
+                    }
+                } label: {
+                    Label(
+                        copiedAll ? "Copied" : "Copy",
+                        systemImage: copiedAll ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(copiedAll ? Color.green : Color.accentColor)
+                }
+                .buttonStyle(.borderless)
+                .disabled(entries.isEmpty)
+
                 Button("Clear") {
+                    Haptics.impact(.light)
                     onClear?()
                 }
                 .font(.caption)
-                .disabled(logs.isEmpty)
+                .buttonStyle(.borderless)
+                .disabled(entries.isEmpty)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -27,42 +58,51 @@ struct LogConsoleView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    if logs.isEmpty {
+                    if entries.isEmpty {
                         Text("No log lines yet.")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(logs.indices, id: \.self) { index in
-                                Text(logs[index])
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(entries) { entry in
+                                Text(entry.formattedLine)
                                     .font(.system(.caption2, design: .monospaced))
-                                    .foregroundColor(color(for: logs[index]))
+                                    .foregroundStyle(color(for: entry.level))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(index)
+                                    .id(entry.id)
                             }
                         }
                         .padding(10)
                     }
                 }
-                .onChange(of: logs.count) { _ in
-                    guard let last = logs.indices.last else { return }
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(last, anchor: .bottom)
+                .onAppear {
+                    if let lastID = entries.last?.id {
+                        proxy.scrollTo(lastID, anchor: .bottom)
                     }
+                }
+                .onChangeCompat(of: entries.last?.id) { lastID in
+                    guard let lastID else { return }
+                    proxy.scrollTo(lastID, anchor: .bottom)
                 }
             }
         }
         .background(Color(uiColor: .secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func color(for line: String) -> Color {
-        if line.contains("[ERROR]") { return .red }
-        if line.contains("[WARN]") { return .orange }
-        if line.contains("[DEBUG]") || line.contains("[TRACE]") { return .secondary }
-        return .primary
+    private func color(for level: LogEntry.Level) -> Color {
+        switch level {
+        case .error:
+            return .red
+        case .warn:
+            return .orange
+        case .debug, .trace:
+            return .secondary
+        case .info:
+            return .primary
+        }
     }
 }

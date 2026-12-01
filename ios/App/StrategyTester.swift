@@ -3,18 +3,23 @@ import Foundation
 import SwiftUI
 import UIKit
 
-struct TestResult: Identifiable {
+struct TestResult: Identifiable, Equatable, Sendable {
     let id = UUID()
-    let presetName: String
+    let preset: Preset
     let url: String
     let passed: Bool
     let latencyMs: Int
     let errorText: String
     let detail: String
+
+    var presetName: String {
+        preset.displayName
+    }
 }
 
 /// Runs each selected preset against each URL through the local proxy.
 /// Requests are sequential so a failure cannot be blamed on concurrency.
+@MainActor
 final class StrategyTester: ObservableObject {
     @Published private(set) var results: [TestResult] = []
     @Published private(set) var isRunning = false
@@ -28,9 +33,8 @@ final class StrategyTester: ObservableObject {
     func run(urls: [String],
              presets: [Preset],
              proxyPort: UInt16,
-             onProgress: @escaping (Int, Int, String) -> Void,
-             onResult: ((TestResult) -> Void)? = nil) async -> [TestResult] {
-        let original = baseConfig ?? CoreBridge.shared.currentConfig()
+             onProgress: @escaping @MainActor (Int, Int, String) -> Void,
+             onResult: (@MainActor (TestResult) -> Void)? = nil) async -> [TestResult] {
         let total = max(presets.count * urls.count, 1)
         var completed = 0
         var output: [TestResult] = []
@@ -41,9 +45,23 @@ final class StrategyTester: ObservableObject {
         for preset in presets {
             if Task.isCancelled { break }
 
-            var cfg = baseConfig ?? CoreBridge.shared.makeDefaultConfig()
-            _ = CoreBridge.shared.applyPreset(rawValue: preset.rawValue, to: &cfg)
+            var cfg: dpi_config_t
+            if preset == .custom, let baseConfig {
+                cfg = baseConfig
+            } else {
+                cfg = CoreBridge.shared.makeDefaultConfig()
+                if let baseConfig {
+                    cfg.http_port = baseConfig.http_port
+                    cfg.socks_port = baseConfig.socks_port
+                    cfg.pac_port = baseConfig.pac_port
+                    cfg.verbose = baseConfig.verbose
+                    CoreBridge.shared.setDNSServer(CoreBridge.shared.dnsServer(in: baseConfig), in: &cfg)
+                    CoreBridge.shared.setPACBypass(CoreBridge.shared.pacBypass(in: baseConfig), in: &cfg)
+                }
+                _ = CoreBridge.shared.applyPreset(rawValue: preset.rawValue, to: &cfg)
+            }
             cfg.preset = Int32(preset.rawValue)
+
             let rc = CoreBridge.shared.update(config: cfg)
             if rc != 0 {
                 onProgress(completed, total, "\(preset.displayName): config update failed (\(rc))")
@@ -57,8 +75,10 @@ final class StrategyTester: ObservableObject {
                 onProgress(completed, total, "\(preset.displayName) · \(url)")
 
                 let probe = await Self.probe(urlString: url, proxyPort: proxyPort)
+                if Task.isCancelled { break }
+
                 let result = TestResult(
-                    presetName: preset.displayName,
+                    preset: preset,
                     url: url,
                     passed: probe.passed,
                     latencyMs: probe.latencyMs,
@@ -72,11 +92,6 @@ final class StrategyTester: ObservableObject {
             }
         }
 
-        // Put the user's own strategy back, whatever happened above.
-        if let original = original {
-            _ = CoreBridge.shared.update(config: original)
-        }
-
         results = output
         isRunning = false
         return output
@@ -84,14 +99,14 @@ final class StrategyTester: ObservableObject {
 
     // MARK: - One request
 
-    private struct ProbeOutcome {
+    private struct ProbeOutcome: Sendable {
         let passed: Bool
         let latencyMs: Int
         let errorText: String
         let detail: String
     }
 
-    private static func probe(urlString: String, proxyPort: UInt16) async -> ProbeOutcome {
+    nonisolated private static func probe(urlString: String, proxyPort: UInt16) async -> ProbeOutcome {
         guard let url = URL(string: urlString),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -154,7 +169,7 @@ final class StrategyTester: ObservableObject {
         }
     }
 
-    private static func errorName(for code: Int) -> String {
+    nonisolated private static func errorName(for code: Int) -> String {
         switch code {
         case -1001: return "timedOut"
         case -1002: return "unsupportedURL"
@@ -185,114 +200,271 @@ final class StrategyTester: ObservableObject {
 
 struct StrategyTesterView: View {
     @ObservedObject var model: AppModel
+    var isPresentedAsSheet = false
 
-    @State private var urlsText = "https://example.com"
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var urlFieldFocused: Bool
+
+    @State private var newURLText = ""
+    @State private var urlValidationError: String?
     @State private var selectedPresets: Set<Preset> = Set(Preset.allCases)
+    @State private var copiedResults = false
 
     var body: some View {
         Form {
-            Section {
-                TextEditor(text: $urlsText)
-                    .font(.system(.footnote, design: .monospaced))
-                    .frame(minHeight: 96)
+            urlsSection
+            presetsSection
+            runSection
+            resultsSection
+            exportSection
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("Strategy Tester")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isPresentedAsSheet {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    urlFieldFocused = false
+                }
+            }
+        }
+    }
+
+    private var urlsSection: some View {
+        Section {
+            HStack(spacing: 8) {
+                TextField("https://example.com", text: $newURLText)
+                    .font(.system(.subheadline, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-            } header: {
-                Text("URLs")
-            } footer: {
-                Text("One URL per line. Only http:// and https:// are tested. Every request is sent through 127.0.0.1:\(model.httpPort).")
+                    .submitLabel(.done)
+                    .focused($urlFieldFocused)
+                    .disabled(model.isTesting)
+                    .onSubmit {
+                        addURL()
+                    }
+
+                Button("Add") {
+                    addURL()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(model.isTesting || newURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            Section {
-                ForEach(Preset.allCases) { preset in
-                    Toggle(preset.displayName, isOn: binding(for: preset))
+            if let urlValidationError {
+                Label(urlValidationError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if model.testerURLs.isEmpty {
+                Text("Add at least one http:// or https:// URL to test.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(model.testerURLs, id: \.self) { url in
+                    HStack(spacing: 10) {
+                        Text(url)
+                            .font(.system(.footnote, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button {
+                            Haptics.impact(.light)
+                            model.removeTesterURL(url)
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(model.isTesting)
+                        .accessibilityLabel("Remove \(url)")
+                    }
                 }
-                HStack {
-                    Button("Select all") {
-                        selectedPresets = Set(Preset.allCases)
-                    }
-                    Spacer()
-                    Button("Select none") {
-                        selectedPresets.removeAll()
-                    }
+                .onDelete { offsets in
+                    model.removeTesterURLs(at: offsets)
+                }
+            }
+
+            if model.testerURLs != ["https://example.com"] {
+                Button("Reset to example.com") {
+                    Haptics.impact(.light)
+                    urlValidationError = nil
+                    model.resetTesterURLs()
                 }
                 .font(.footnote)
-            } header: {
-                Text("Presets")
-            } footer: {
-                Text("Custom tests the tuning saved in Custom Tuning. The original preset is restored when the run finishes.")
+                .disabled(model.isTesting)
             }
+        } header: {
+            Text("Test URLs")
+        } footer: {
+            Text("Every request is probed sequentially through 127.0.0.1:\(model.httpPort). Scheme defaults to https:// if omitted.")
+        }
+    }
 
-            Section {
-                Button {
-                    model.runStrategyTests(urls: parsedURLs, presets: orderedSelection)
+    private var presetsSection: some View {
+        Section {
+            ForEach(Preset.allCases) { preset in
+                Toggle(preset.displayName, isOn: binding(for: preset))
+                    .disabled(model.isTesting)
+            }
+            HStack {
+                Button("Select all") {
+                    Haptics.selection()
+                    selectedPresets = Set(Preset.allCases)
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.isTesting)
+
+                Spacer()
+
+                Button("Select none") {
+                    Haptics.selection()
+                    selectedPresets.removeAll()
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.isTesting)
+            }
+            .font(.footnote)
+        } header: {
+            Text("Presets")
+        } footer: {
+            Text("Custom tests the tuning saved in Custom Tuning. The original preset is restored when the run finishes unless you apply a passing preset.")
+        }
+    }
+
+    private var runSection: some View {
+        Section {
+            if model.isTesting {
+                Button(role: .destructive) {
+                    model.stopStrategyTests()
                 } label: {
                     HStack {
                         Spacer()
-                        Text(model.isTesting ? "Testing…" : "Run tests")
+                        Label("Stop tests", systemImage: "stop.fill")
+                            .fontWeight(.semibold)
                         Spacer()
                     }
                 }
-                .disabled(model.isTesting || !model.isRunning || selectedPresets.isEmpty || parsedURLs.isEmpty)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(
+                        value: Double(model.testerCompletedCount),
+                        total: Double(max(model.testerTotalCount, 1))
+                    )
+                    Text(model.testerProgress)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .padding(.vertical, 2)
+            } else {
+                Button {
+                    urlFieldFocused = false
+                    Haptics.impact(.light)
+                    model.runStrategyTests(urls: model.testerURLs, presets: orderedSelection)
+                } label: {
+                    HStack {
+                        Spacer()
+                        Label("Run tests", systemImage: "play.fill")
+                            .fontWeight(.semibold)
+                        Spacer()
+                    }
+                }
+                .disabled(!model.isRunning || model.isTransitioning || selectedPresets.isEmpty || model.testerURLs.isEmpty)
 
                 if !model.isRunning {
-                    Text("Start the engine on the main screen first.")
+                    Label("Start the engine on the main screen first.", systemImage: "exclamationmark.circle")
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundStyle(.orange)
                 }
                 if !model.testerProgress.isEmpty {
                     Text(model.testerProgress)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
-            }
-
-            Section("Results") {
-                if model.testerResults.isEmpty {
-                    Text("No results yet.")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                } else {
-                    ForEach(model.testerResults) { result in
-                        ResultRow(result: result)
-                    }
-                }
-            }
-
-            Section {
-                ShareLink(item: model.testerResultsText) {
-                    Label("Share results", systemImage: "square.and.arrow.up")
-                }
-                .disabled(model.testerResults.isEmpty)
-
-                Button {
-                    UIPasteboard.general.string = model.testerResultsText
-                } label: {
-                    Label("Copy results", systemImage: "doc.on.doc")
-                }
-                .disabled(model.testerResults.isEmpty)
             }
         }
-        .navigationTitle("Strategy Tester")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var parsedURLs: [String] {
-        urlsText
-            .split(whereSeparator: { $0.isNewline })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+    private var resultsSection: some View {
+        Section("Results") {
+            if model.testerResults.isEmpty {
+                Text("No results yet.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(model.testerResults) { result in
+                    ResultRow(
+                        result: result,
+                        isActivePreset: model.selectedPreset == result.preset,
+                        onUsePreset: {
+                            model.applyPreset(result.preset)
+                            Haptics.notify(.success)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private var exportSection: some View {
+        Section {
+            ShareLink(item: model.testerResultsText) {
+                Label("Share results", systemImage: "square.and.arrow.up")
+            }
+            .disabled(model.testerResults.isEmpty)
+
+            Button {
+                UIPasteboard.general.string = model.testerResultsText
+                Haptics.impact(.light)
+                copiedResults = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    copiedResults = false
+                }
+            } label: {
+                Label(
+                    copiedResults ? "Copied results" : "Copy results",
+                    systemImage: copiedResults ? "checkmark.circle.fill" : "doc.on.doc"
+                )
+                .foregroundStyle(copiedResults ? Color.green : Color.accentColor)
+            }
+            .disabled(model.testerResults.isEmpty)
+        }
     }
 
     private var orderedSelection: [Preset] {
         Preset.allCases.filter { selectedPresets.contains($0) }
     }
 
+    private func addURL() {
+        let error = model.addTesterURL(newURLText)
+        urlValidationError = error
+        if error == nil {
+            newURLText = ""
+            Haptics.impact(.light)
+        } else {
+            Haptics.notify(.error)
+        }
+    }
+
     private func binding(for preset: Preset) -> Binding<Bool> {
         Binding(
             get: { selectedPresets.contains(preset) },
             set: { isOn in
+                Haptics.selection()
                 if isOn {
                     selectedPresets.insert(preset)
                 } else {
@@ -305,32 +477,78 @@ struct StrategyTesterView: View {
 
 private struct ResultRow: View {
     let result: TestResult
+    let isActivePreset: Bool
+    let onUsePreset: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: result.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundColor(result.passed ? .green : .red)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(result.presetName)
-                    .font(.subheadline.bold())
-                Text(result.url)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                if !result.passed {
-                    Text(result.errorText)
-                        .font(.caption2)
-                        .foregroundColor(.red)
-                } else if !result.detail.isEmpty {
-                    Text(result.detail)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                StatusBadge(passed: result.passed)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(result.presetName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text(result.url)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if !result.passed {
+                        Text(result.errorText)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    } else if !result.detail.isEmpty {
+                        Text(result.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Text("\(result.latencyMs) ms")
+                    .font(.system(.caption, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            if result.passed {
+                HStack {
+                    Spacer()
+                    if isActivePreset {
+                        Label("Active", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else {
+                        Button("Use Preset") {
+                            onUsePreset()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
             }
-            Spacer()
-            Text("\(result.latencyMs) ms")
-                .font(.system(.caption, design: .monospaced))
-                .foregroundColor(.secondary)
         }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct StatusBadge: View {
+    let passed: Bool
+
+    var body: some View {
+        Text(passed ? "PASS" : "FAIL")
+            .font(.caption2.bold())
+            .foregroundStyle(passed ? Color.green : Color.red)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill((passed ? Color.green : Color.red).opacity(0.14))
+            )
+            .accessibilityLabel(passed ? "Passed" : "Failed")
     }
 }

@@ -51,8 +51,16 @@ extension View {
 struct CopyableValueRow: View {
     let title: String
     let value: String
+    let subtitle: String?
     @Binding var copiedTitle: String?
     @State private var copyToken = UUID()
+
+    init(title: String, value: String, subtitle: String? = nil, copiedTitle: Binding<String?>) {
+        self.title = title
+        self.value = value
+        self.subtitle = subtitle
+        self._copiedTitle = copiedTitle
+    }
 
     private var isCopied: Bool {
         copiedTitle == title
@@ -70,6 +78,11 @@ struct CopyableValueRow: View {
                     .truncationMode(.middle)
                     .minimumScaleFactor(0.75)
                     .textSelection(.enabled)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             Spacer(minLength: 8)

@@ -78,6 +78,8 @@ final class AppModel: ObservableObject {
         didSet { if !isLoadingDefaults { savePortsToDefaults() } }
     }
     @Published private(set) var stats = dpi_stats_t()
+    /// Whole seconds since the engine started, refreshed by the stats poller.
+    @Published private(set) var uptimeSeconds: Int = 0
     @Published var selectedPreset: Preset = .tlsTcpSplit
 
     let logStore = LogStore()
@@ -545,6 +547,7 @@ final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled, let self else { break }
+                self.updateUptime()
                 self.refreshStats()
             }
         }
@@ -560,6 +563,17 @@ final class AppModel: ObservableObject {
         guard let latest = CoreBridge.shared.statsIfAvailable() else { return }
         guard !Self.statsEqual(stats, latest) else { return }
         stats = latest
+        updateUptime()
+    }
+
+    /// Derives uptime from the engine's Unix start stamp.
+    private func updateUptime() {
+        guard isRunning, stats.start_unix > 0 else {
+            if uptimeSeconds != 0 { uptimeSeconds = 0 }
+            return
+        }
+        let seconds = max(0, Int(Date().timeIntervalSince1970) - Int(stats.start_unix))
+        if uptimeSeconds != seconds { uptimeSeconds = seconds }
     }
 
     private func resetStatsIfNeeded() {
@@ -567,6 +581,7 @@ final class AppModel: ObservableObject {
         if !Self.statsEqual(stats, zero) {
             stats = zero
         }
+        if uptimeSeconds != 0 { uptimeSeconds = 0 }
     }
 
     private static func statsEqual(_ lhs: dpi_stats_t, _ rhs: dpi_stats_t) -> Bool {

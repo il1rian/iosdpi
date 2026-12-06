@@ -307,34 +307,22 @@ struct ContentView: View {
 
     // MARK: - DNS
 
+    private var dnsPickerSelection: Binding<DNSProvider> {
+        Binding(
+            get: { showCustomDNSInput ? .custom : model.dnsProvider },
+            set: { newProvider in
+                Haptics.selection()
+                selectDNSProvider(newProvider)
+            }
+        )
+    }
+
     private var dnsSection: some View {
         Section {
-            ForEach(DNSProvider.allCases) { provider in
-                Button {
-                    Haptics.selection()
-                    selectDNSProvider(provider)
-                } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(provider.displayName)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text(dnsSubtitle(for: provider))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        if model.dnsProvider == provider {
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .contentShape(Rectangle())
+            Picker("Active DNS", selection: dnsPickerSelection) {
+                ForEach(DNSProvider.allCases) { provider in
+                    Text(provider.displayName).tag(provider)
                 }
-                .buttonStyle(.plain)
             }
 
             if showCustomDNSInput || model.dnsProvider == .custom {
@@ -373,19 +361,18 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } else if let endpoint = model.dnsProvider.endpoint, !endpoint.isEmpty {
+                Text(endpoint)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         } header: {
             Text("DNS")
         } footer: {
             Text("Encrypted DoH or custom-port UDP DNS bypasses ISP port-53 blocking. Switching DNS flushes the cache immediately.")
         }
-    }
-
-    private func dnsSubtitle(for provider: DNSProvider) -> String {
-        if provider == .custom && !model.customDNSServer.isEmpty {
-            return model.customDNSServer
-        }
-        return provider.subtitle
     }
 
     private func selectDNSProvider(_ provider: DNSProvider) {

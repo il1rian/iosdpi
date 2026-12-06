@@ -107,9 +107,34 @@ final class AppModel: ObservableObject {
     @Published var httpHostMixCase = false
     @Published var httpHostMixSpace = false
     @Published var oobInject = false
-    @Published var dnsServer = ""
+    @Published var dnsProvider: DNSProvider = .system {
+        didSet { if !isLoadingDefaults { saveDNSToDefaults() } }
+    }
+    @Published var customDNSServer = "" {
+        didSet { if !isLoadingDefaults { saveDNSToDefaults() } }
+    }
     @Published var pacBypass = ""
     @Published var verbose = false
+
+    var dnsServer: String {
+        switch dnsProvider {
+        case .custom:
+            if case .valid(let normalized, _, _) = DNSEndpointParser.validate(customDNSServer) {
+                return normalized
+            }
+            return ""
+        default:
+            return dnsProvider.endpoint ?? ""
+        }
+    }
+
+    var dnsSummaryText: String {
+        if dnsProvider == .custom {
+            let trimmed = customDNSServer.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Custom (not set)" : "Custom (\(trimmed))"
+        }
+        return dnsProvider.displayName
+    }
 
     // MARK: - Background keep-alive
 
@@ -162,6 +187,8 @@ final class AppModel: ObservableObject {
         static let socksPort = "socksPort"
         static let pacPort = "pacPort"
         static let testerURLs = "testerURLs"
+        static let dnsProvider = "dnsProvider"
+        static let customDNSServer = "customDNSServer"
     }
 
     private static func setFlag(_ flags: UInt32, _ bit: UInt32, _ on: Bool) -> UInt32 {
@@ -173,6 +200,7 @@ final class AppModel: ObservableObject {
         loadPortsFromDefaults()
         // Validate and correct if needed (e.g., first launch with invalid stored values).
         validatePorts()
+        loadDNSFromDefaults()
         loadTesterURLsFromDefaults()
 
         let snapshot = CoreBridge.shared.attachLogHandler { [weak self] batch, generation in
@@ -272,6 +300,37 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(testerURLs, forKey: DefaultsKey.testerURLs)
     }
 
+    private func loadDNSFromDefaults() {
+        isLoadingDefaults = true
+        defer { isLoadingDefaults = false }
+
+        let defaults = UserDefaults.standard
+        let savedCustom = (defaults.string(forKey: DefaultsKey.customDNSServer) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .valid(let normalized, _, _) = DNSEndpointParser.validate(savedCustom) {
+            customDNSServer = normalized
+        } else {
+            customDNSServer = ""
+        }
+
+        if let rawProvider = defaults.string(forKey: DefaultsKey.dnsProvider),
+           let parsedProvider = DNSProvider(rawValue: rawProvider) {
+            if parsedProvider == .custom && customDNSServer.isEmpty {
+                dnsProvider = .system
+            } else {
+                dnsProvider = parsedProvider
+            }
+        } else {
+            dnsProvider = .system
+        }
+    }
+
+    private func saveDNSToDefaults() {
+        let defaults = UserDefaults.standard
+        defaults.set(dnsProvider.rawValue, forKey: DefaultsKey.dnsProvider)
+        defaults.set(customDNSServer, forKey: DefaultsKey.customDNSServer)
+    }
+
     // MARK: - Derived UI values
 
     var versionText: String {
@@ -288,6 +347,7 @@ final class AppModel: ObservableObject {
     var testerResultsText: String {
         var lines = [
             "iosdpi strategy tester",
+            "dns: \(dnsSummaryText)",
             "preset\turl\tresult\tlatency_ms\terror"
         ]
         for result in testerResults {
@@ -333,14 +393,16 @@ final class AppModel: ObservableObject {
                 self.statusText = "Running"
                 self.refreshPorts()
                 let current = self.buildConfig()
-                if current.flags != config.flags || current.preset != config.preset {
+                if current.flags != config.flags ||
+                   current.preset != config.preset ||
+                   CoreBridge.shared.dnsServer(in: current) != CoreBridge.shared.dnsServer(in: config) {
                     self.pushLiveConfig()
                 }
                 if !self.isSceneBackgrounded {
                     self.startPolling()
                 }
                 CoreBridge.shared.note(
-                    "Engine started on 127.0.0.1 — HTTP \(self.httpPort), SOCKS5 \(self.socksPort), PAC \(self.pacPort)"
+                    "Engine started on 127.0.0.1 — HTTP \(self.httpPort), SOCKS5 \(self.socksPort), PAC \(self.pacPort) · DNS: \(self.dnsSummaryText)"
                 )
                 if self.keepAliveEnabled && !self.keepAliveActive {
                     self.startKeepAlive()
@@ -453,6 +515,52 @@ final class AppModel: ObservableObject {
         restartForConfigChange()
     }
 
+    // MARK: - DNS settings
+
+    func selectDNSProvider(_ provider: DNSProvider) {
+        if provider == .custom {
+            guard case .valid(let normalized, _, _) = DNSEndpointParser.validate(customDNSServer) else {
+                return
+            }
+            if dnsProvider == .custom && customDNSServer == normalized {
+                return
+            }
+            dnsProvider = .custom
+            applyLiveDNSUpdate(reason: "Custom (\(normalized))")
+            return
+        }
+
+        guard dnsProvider != provider else { return }
+        dnsProvider = provider
+        let label = provider == .system ? provider.displayName : "\(provider.displayName) (\(dnsServer))"
+        applyLiveDNSUpdate(reason: label)
+    }
+
+    @discardableResult
+    func applyCustomDNS(_ raw: String) -> String? {
+        switch DNSEndpointParser.validate(raw) {
+        case .invalid(let message):
+            return message
+        case .valid(let normalized, _, _):
+            isLoadingDefaults = true
+            customDNSServer = normalized
+            dnsProvider = .custom
+            isLoadingDefaults = false
+            saveDNSToDefaults()
+            applyLiveDNSUpdate(reason: "Custom (\(normalized))")
+            return nil
+        }
+    }
+
+    private func applyLiveDNSUpdate(reason: String) {
+        if isRunning && !isTransitioning {
+            pushLiveConfig()
+            CoreBridge.shared.note("DNS set to \(reason); cache flushed")
+        } else {
+            CoreBridge.shared.note("DNS set to \(reason)")
+        }
+    }
+
     /// Builds the complete C config from the preset plus every published
     /// tuning value. Listener ports are included; the core ignores them while
     /// running, which is why port changes go through restartForConfigChange().
@@ -516,7 +624,6 @@ final class AppModel: ObservableObject {
         httpHostMixSpace = cfg.http_host_mix_space
         oobInject = cfg.oob_inject || (cfg.flags & StrategyFlag.oob) != 0
         verbose = cfg.verbose
-        dnsServer = CoreBridge.shared.dnsServer(in: cfg)
         pacBypass = CoreBridge.shared.pacBypass(in: cfg)
     }
 

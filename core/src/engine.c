@@ -1292,6 +1292,10 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     if (core->loop == NULL || !atomic_load(&core->running) ||
         pthread_equal(pthread_self(), core->thread)) {
         core->cfg = copy;
+        if (core->dns != NULL) {
+            (void)dpi_dns_update(core->dns, copy.dns_server,
+                                 copy.dns_cache_ttl_sec);
+        }
         return 0;
     }
 
@@ -1301,6 +1305,10 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     }
     u->cfg = copy;
     u->core = core;
+    if (core->dns != NULL) {
+        (void)dpi_dns_update(core->dns, copy.dns_server,
+                             copy.dns_cache_ttl_sec);
+    }
     if (dpi_loop_post(core->loop, apply_cfg_update, u) != 0) {
         free(u);
         return -ENOMEM;
@@ -1336,6 +1344,13 @@ void dpicore_set_doh_callback(dpicore_t *core, dpi_doh_fn fn, void *user) {
     if (core->dns != NULL) {
         dpi_dns_set_doh(core->dns, fn, user);
     }
+}
+
+void dpicore_flush_dns_cache(dpicore_t *core) {
+    if (core == NULL || core->dns == NULL) {
+        return;
+    }
+    dpi_dns_flush_cache(core->dns);
 }
 
 uint16_t dpicore_http_port(const dpicore_t *core) {

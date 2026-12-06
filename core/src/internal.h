@@ -287,12 +287,15 @@ typedef void (*dpi_resolve_cb)(void *user, int err,
 
 /*
  * Create a resolver bound to `core`'s loop. server may be NULL/empty for
- * the system resolver, "ip", or "ip:port" for direct UDP DNS.
+ * the system resolver, "ip" / "ip:port" / "[v6]:port" for direct UDP DNS,
+ * or "https://..." for DoH (handled by the host DoH callback).
  */
 int dpi_dns_create(struct dpicore *core, const char *server, uint16_t cache_ttl_sec,
                    dpi_dns_t **out);
 void dpi_dns_destroy(dpi_dns_t *dns);
 void dpi_dns_set_doh(dpi_dns_t *dns, dpi_doh_fn fn, void *user);
+int dpi_dns_update(dpi_dns_t *dns, const char *server, uint16_t cache_ttl_sec);
+void dpi_dns_flush_cache(dpi_dns_t *dns);
 
 /*
  * Resolve asynchronously. `cb` is always invoked exactly once, on the loop

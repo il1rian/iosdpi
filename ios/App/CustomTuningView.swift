@@ -29,7 +29,8 @@ struct CustomTuningView: View {
     @State private var httpHostMixSpace: Bool
     @State private var oobInject: Bool
     @State private var verbose: Bool
-    @State private var dnsServer: String
+    @State private var dnsProvider: DNSProvider
+    @State private var customDNSServer: String
     @State private var pacBypass: String
     @State private var httpPortText: String
     @State private var socksPortText: String
@@ -51,7 +52,8 @@ struct CustomTuningView: View {
         _httpHostMixSpace = State(initialValue: model.httpHostMixSpace)
         _oobInject = State(initialValue: model.oobInject)
         _verbose = State(initialValue: model.verbose)
-        _dnsServer = State(initialValue: model.dnsServer)
+        _dnsProvider = State(initialValue: model.dnsProvider)
+        _customDNSServer = State(initialValue: model.customDNSServer)
         _pacBypass = State(initialValue: model.pacBypass)
         _httpPortText = State(initialValue: "\(model.httpPort)")
         _socksPortText = State(initialValue: "\(model.socksPort)")
@@ -127,16 +129,39 @@ struct CustomTuningView: View {
                 }
 
                 Section {
-                    TextField("208.67.222.222:5353", text: $dnsServer)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.numbersAndPunctuation)
-                        .submitLabel(.done)
-                        .focused($focusedField, equals: .dnsServer)
+                    Picker("DNS provider", selection: $dnsProvider) {
+                        ForEach(DNSProvider.allCases) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
+                    }
+
+                    if dnsProvider == .custom {
+                        TextField("https://1.1.1.1/dns-query or 208.67.222.222:443", text: $customDNSServer)
+                            .font(.system(.subheadline, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .submitLabel(.done)
+                            .focused($focusedField, equals: .dnsServer)
+
+                        if let dnsValidationError {
+                            Label(dnsValidationError, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        } else if case .valid(_, true, true) = DNSEndpointParser.validate(customDNSServer) {
+                            Label("Tip: IP-based DoH URLs (e.g. https://1.1.1.1/dns-query) work even if ISP DNS blocks the DoH domain.", systemImage: "info.circle")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(dnsProvider.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
-                    Text("DNS server")
+                    Text("DNS")
                 } footer: {
-                    Text("Leave empty to use the system resolver. Use ip or ip:port, for example 208.67.222.222:5353.")
+                    Text("Choose System Default, an encrypted DoH provider, or Custom DoH (https://…) / UDP (ip or ip:port).")
                 }
 
                 Section {
@@ -215,7 +240,7 @@ struct CustomTuningView: View {
                     Button("Save") {
                         save()
                     }
-                    .disabled(validatedPorts == nil || model.isTransitioning)
+                    .disabled(validatedPorts == nil || dnsValidationError != nil || model.isTransitioning)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -225,6 +250,11 @@ struct CustomTuningView: View {
                 }
             }
         }
+    }
+
+    private var dnsValidationError: String? {
+        guard dnsProvider == .custom else { return nil }
+        return DNSEndpointParser.validate(customDNSServer).errorMessage
     }
 
     private var parsedHTTPPort: UInt16? {
@@ -291,7 +321,8 @@ struct CustomTuningView: View {
         httpHostMixSpace = defaults.http_host_mix_space
         oobInject = defaults.oob_inject
         verbose = defaults.verbose
-        dnsServer = CoreBridge.shared.dnsServer(in: defaults)
+        dnsProvider = .system
+        customDNSServer = ""
         pacBypass = CoreBridge.shared.pacBypass(in: defaults)
         httpPortText = "\(defaults.http_port)"
         socksPortText = "\(defaults.socks_port)"
@@ -300,7 +331,7 @@ struct CustomTuningView: View {
     }
 
     private func save() {
-        guard let ports = validatedPorts else {
+        guard let ports = validatedPorts, dnsValidationError == nil else {
             Haptics.notify(.error)
             return
         }
@@ -320,7 +351,11 @@ struct CustomTuningView: View {
         model.httpHostMixSpace = httpHostMixSpace
         model.oobInject = oobInject
         model.verbose = verbose
-        model.dnsServer = dnsServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dnsProvider == .custom,
+           case .valid(let normalized, _, _) = DNSEndpointParser.validate(customDNSServer) {
+            model.customDNSServer = normalized
+        }
+        model.dnsProvider = dnsProvider
         model.pacBypass = pacBypass.trimmingCharacters(in: .whitespacesAndNewlines)
         model.httpPort = ports.http
         model.socksPort = ports.socks

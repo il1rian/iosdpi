@@ -18,8 +18,8 @@
  * Threading contract:
  *   - create/destroy: any thread, not concurrently.
  *   - start/stop: any thread; stop is idempotent and joins the engine.
- *   - update_config/get_stats: any thread, safe while running.
- *   - set_doh_callback: before start (or while stopped).
+ *   - update_config/get_stats/flush_dns_cache: any thread, safe while running.
+ *   - set_doh_callback: before start, while stopped, or live while running.
  *   - the log callback runs on the engine or DNS worker thread.
  */
 #ifndef DPICORE_H
@@ -79,10 +79,34 @@ int dpicore_get_stats(dpicore_t *core, dpi_stats_t *out);
 void dpicore_destroy(dpicore_t *core);
 
 /*
- * Install the host DoH resolver. Must be called before dpicore_start().
- * Passing fn == NULL disables the hook.
+ * Install the host DoH resolver. Safe before start or while running.
+ * Passing fn == NULL disables the hook. Flushes the DNS cache if changed.
  */
 void dpicore_set_doh_callback(dpicore_t *core, dpi_doh_fn fn, void *user);
+
+/*
+ * Flush the in-memory DNS cache immediately. Safe from any thread while running
+ * (if serialized with stop/destroy by the host).
+ */
+void dpicore_flush_dns_cache(dpicore_t *core);
+
+/*
+ * Classify and validate a DNS server string:
+ *   "" or NULL                                -> DPI_DNS_SYSTEM
+ *   "https://..."                             -> DPI_DNS_DOH
+ *   "ip" / "ip:port" / "[v6]" / "[v6]:port"   -> DPI_DNS_UDP
+ *   anything else                             -> DPI_DNS_INVALID
+ */
+dpi_dns_kind_t dpi_dns_classify_server(const char *server);
+
+/*
+ * RFC 1035 wire helpers exposed for host DoH transports (RFC 8484).
+ * qtype: 1 = A, 28 = AAAA.
+ */
+int dpi_dns_build_query_type(const char *host, uint16_t id, uint16_t qtype,
+                             uint8_t *out, size_t cap, size_t *out_len);
+int dpi_dns_parse_answer_ip(const uint8_t *pkt, size_t len, uint16_t expect_id,
+                            char *ip_out, size_t ip_out_cap);
 
 /* Introspection helpers (cheap, thread-safe reads of immutable fields). */
 uint16_t dpicore_http_port(const dpicore_t *core);

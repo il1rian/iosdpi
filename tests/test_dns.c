@@ -5,7 +5,9 @@
 #include "internal.h"
 
 #include <arpa/inet.h>
+#include <poll.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -409,12 +411,497 @@ static void test_resolver(void) {
     dpi_dns_destroy(NULL);
 }
 
+static void test_classify(void) {
+    char overlong[DPI_MAX_DNS_SERVER + 16];
+
+    /* System */
+    T_CHECK_EQ(dpi_dns_classify_server(NULL), DPI_DNS_SYSTEM);
+    T_CHECK_EQ(dpi_dns_classify_server(""), DPI_DNS_SYSTEM);
+
+    /* Valid UDP IPv4 / IPv6 */
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("208.67.222.222:443"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("94.140.14.14:5353"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("127.0.0.1:1"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("127.0.0.1:65535"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("2606:4700:4700::1111"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("[2606:4700:4700::1111]"), DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("[2606:4700:4700::1111]:5353"),
+               DPI_DNS_UDP);
+    T_CHECK_EQ(dpi_dns_classify_server("::1"), DPI_DNS_UDP);
+
+    /* Valid DoH URLs */
+    T_CHECK_EQ(dpi_dns_classify_server("https://1.1.1.1/dns-query"),
+               DPI_DNS_DOH);
+    T_CHECK_EQ(dpi_dns_classify_server("https://8.8.8.8/dns-query"),
+               DPI_DNS_DOH);
+    T_CHECK_EQ(dpi_dns_classify_server("https://9.9.9.9/dns-query"),
+               DPI_DNS_DOH);
+    T_CHECK_EQ(dpi_dns_classify_server("https://94.140.14.14/dns-query"),
+               DPI_DNS_DOH);
+    T_CHECK_EQ(dpi_dns_classify_server("https://dns.nextdns.io/a1b2c3"),
+               DPI_DNS_DOH);
+    T_CHECK_EQ(dpi_dns_classify_server("HTTPS://1.0.0.1/dns-query"),
+               DPI_DNS_DOH);
+    T_CHECK_EQ(
+        dpi_dns_classify_server("https://[2606:4700:4700::1111]:443/dns-query"),
+        DPI_DNS_DOH);
+
+    /* Invalid configs */
+    T_CHECK_EQ(dpi_dns_classify_server("http://1.1.1.1/dns-query"),
+               DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("https://"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("https:///dns-query"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("https://user@1.1.1.1/dns-query"),
+               DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("https://1.1.1.1/dns query"),
+               DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("https://1.1.1.1:0/dns-query"),
+               DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("https://1.1.1.1:70000/dns-query"),
+               DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1:0"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1:65536"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1:abc"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1: 53"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1:+53"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("1.1.1.1:"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server(":53"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("[::1]:0"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("[::1]:70000"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("[::1]extra"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("[not-v6]"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server("dns.google"), DPI_DNS_INVALID);
+    T_CHECK_EQ(dpi_dns_classify_server(" 1.1.1.1"), DPI_DNS_INVALID);
+
+    memset(overlong, 'a', sizeof(overlong) - 1);
+    memcpy(overlong, "https://", 8);
+    overlong[sizeof(overlong) - 1] = '\0';
+    T_CHECK_EQ(dpi_dns_classify_server(overlong), DPI_DNS_INVALID);
+}
+
+static void test_wire_helpers(void) {
+    uint8_t q[512];
+    size_t qlen = 0;
+    uint8_t pkt[512];
+    size_t plen = 0;
+    char ip[128];
+
+    T_CHECK_EQ(dpi_dns_build_query_type("example.com", 0, 1, q, sizeof(q), &qlen),
+               0);
+    T_CHECK(qlen > 12);
+    T_CHECK_EQ(q[0], 0);
+    T_CHECK_EQ(q[1], 0);
+    T_CHECK_EQ(q[qlen - 4], 0);
+    T_CHECK_EQ(q[qlen - 3], 1);
+
+    T_CHECK_EQ(
+        dpi_dns_build_query_type("example.com", 0, 28, q, sizeof(q), &qlen), 0);
+    T_CHECK_EQ(q[qlen - 4], 0);
+    T_CHECK_EQ(q[qlen - 3], 28);
+
+    T_CHECK_EQ(dpi_dns_build_query_type("example.com", 0, 0, q, sizeof(q), &qlen),
+               -EINVAL);
+
+    {
+        static const uint8_t a[4] = {93, 184, 216, 34};
+        plen = build_response(pkt, 0, 0x8180, 1, a, 4);
+        T_CHECK_EQ(dpi_dns_parse_answer_ip(pkt, plen, 0, ip, sizeof(ip)), 0);
+        T_CHECK(strcmp(ip, "93.184.216.34") == 0);
+        T_CHECK_EQ(dpi_dns_parse_answer_ip(pkt, plen, 0, ip, 4), -ENOSPC);
+    }
+    {
+        static const uint8_t aaaa[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
+                                         0,    0,    0,    0,    0, 0, 0, 1};
+        plen = build_response(pkt, 0, 0x8180, 28, aaaa, 16);
+        T_CHECK_EQ(dpi_dns_parse_answer_ip(pkt, plen, 0, ip, sizeof(ip)), 0);
+        T_CHECK(strcmp(ip, "2001:db8::1") == 0);
+    }
+    {
+        /* NODATA: RCODE=0, ANCOUNT=0 */
+        static const uint8_t a[4] = {1, 2, 3, 4};
+        plen = build_response(pkt, 0, 0x8180, 1, a, 4);
+        wr16(pkt + 6, 0);
+        T_CHECK_EQ(dpi_dns_parse_answer_ip(pkt, plen - 16, 0, ip, sizeof(ip)),
+                   -ENOENT);
+        /* NXDOMAIN: RCODE=3 */
+        pkt[3] = 0x83;
+        T_CHECK_EQ(dpi_dns_parse_answer_ip(pkt, plen - 16, 0, ip, sizeof(ip)),
+                   -EPROTO);
+    }
+}
+
+typedef struct mock_udp_dns {
+    int fd;
+    uint16_t port;
+    int stop;
+    int queries_seen;
+    pthread_t th;
+} mock_udp_dns_t;
+
+static void *mock_udp_dns_thread(void *arg) {
+    mock_udp_dns_t *m = (mock_udp_dns_t *)arg;
+
+    while (!__atomic_load_n(&m->stop, __ATOMIC_ACQUIRE)) {
+        struct pollfd pfd;
+        uint8_t req[512];
+        struct sockaddr_storage peer;
+        socklen_t peerlen = sizeof(peer);
+        ssize_t n;
+        size_t off;
+        uint16_t qtype = 0;
+        uint8_t resp[512];
+        size_t rlen = 0;
+        char qname[256];
+        size_t qpos = 0;
+
+        pfd.fd = m->fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 50) <= 0) {
+            continue;
+        }
+        n = recvfrom(m->fd, req, sizeof(req), 0, (struct sockaddr *)&peer,
+                     &peerlen);
+        if (n < 12) {
+            continue;
+        }
+        __atomic_fetch_add(&m->queries_seen, 1, __ATOMIC_RELAXED);
+
+        /* Decode first QNAME */
+        off = 12;
+        while (off < (size_t)n) {
+            uint8_t llen = req[off++];
+            if (llen == 0) {
+                break;
+            }
+            if (off + llen > (size_t)n || qpos + llen + 2 >= sizeof(qname)) {
+                off = (size_t)n;
+                break;
+            }
+            if (qpos > 0) {
+                qname[qpos++] = '.';
+            }
+            memcpy(qname + qpos, req + off, llen);
+            qpos += llen;
+            off += llen;
+        }
+        qname[qpos] = '\0';
+        if (off + 4 > (size_t)n) {
+            continue;
+        }
+        qtype = (uint16_t)(((uint16_t)req[off] << 8) | req[off + 1]);
+        off += 4;
+
+        memcpy(resp, req, off);
+        wr16(resp + 2, 0x8180);
+        wr16(resp + 4, 1);
+        wr16(resp + 6, 0);
+        wr16(resp + 8, 0);
+        wr16(resp + 10, 0);
+        rlen = off;
+
+        if (strcmp(qname, "aaaa.example") == 0 && qtype == 1) {
+            /* Return NODATA for A so client falls through to AAAA. */
+            wr16(resp + 6, 0);
+        } else if (strcmp(qname, "aaaa.example") == 0 && qtype == 28) {
+            static const uint8_t aaaa[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
+                                             0,    0,    0,    0,    0, 0, 0, 0x42};
+            wr16(resp + 6, 1);
+            resp[rlen++] = 0xC0;
+            resp[rlen++] = 0x0C;
+            wr16(resp + rlen, 28);
+            rlen += 2;
+            wr16(resp + rlen, 1);
+            rlen += 2;
+            wr32(resp + rlen, 120);
+            rlen += 4;
+            wr16(resp + rlen, 16);
+            rlen += 2;
+            memcpy(resp + rlen, aaaa, 16);
+            rlen += 16;
+        } else if (strcmp(qname, "fail.example") == 0) {
+            wr16(resp + 2, 0x8183); /* NXDOMAIN */
+        } else {
+            static const uint8_t a[4] = {203, 0, 113, 42};
+            wr16(resp + 6, 1);
+            resp[rlen++] = 0xC0;
+            resp[rlen++] = 0x0C;
+            wr16(resp + rlen, 1);
+            rlen += 2;
+            wr16(resp + rlen, 1);
+            rlen += 2;
+            wr32(resp + rlen, 120);
+            rlen += 4;
+            wr16(resp + rlen, 4);
+            rlen += 2;
+            memcpy(resp + rlen, a, 4);
+            rlen += 4;
+        }
+        (void)sendto(m->fd, resp, rlen, 0, (const struct sockaddr *)&peer,
+                     peerlen);
+    }
+    return NULL;
+}
+
+static int mock_udp_start(mock_udp_dns_t *m) {
+    struct sockaddr_in sin;
+    socklen_t slen = sizeof(sin);
+
+    memset(m, 0, sizeof(*m));
+    m->fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (m->fd < 0) {
+        return -1;
+    }
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sin.sin_port = 0;
+    if (bind(m->fd, (const struct sockaddr *)&sin, sizeof(sin)) != 0) {
+        close(m->fd);
+        m->fd = -1;
+        return -1;
+    }
+    if (getsockname(m->fd, (struct sockaddr *)&sin, &slen) != 0) {
+        close(m->fd);
+        m->fd = -1;
+        return -1;
+    }
+    m->port = ntohs(sin.sin_port);
+    if (pthread_create(&m->th, NULL, mock_udp_dns_thread, m) != 0) {
+        close(m->fd);
+        m->fd = -1;
+        return -1;
+    }
+    return 0;
+}
+
+static void mock_udp_stop(mock_udp_dns_t *m) {
+    if (m->fd < 0) {
+        return;
+    }
+    __atomic_store_n(&m->stop, 1, __ATOMIC_RELEASE);
+    pthread_join(m->th, NULL);
+    close(m->fd);
+    m->fd = -1;
+}
+
+static int doh_alt(const char *hostname, char *ip_out, size_t ip_out_len,
+                   void *user) {
+    int *calls = (int *)user;
+    if (calls) {
+        __atomic_fetch_add(calls, 1, __ATOMIC_RELAXED);
+    }
+    (void)hostname;
+    if (ip_out_len < 14) {
+        return -1;
+    }
+    memcpy(ip_out, "198.51.100.77", 14);
+    return 0;
+}
+
+static int doh_fail(const char *hostname, char *ip_out, size_t ip_out_len,
+                    void *user) {
+    (void)hostname;
+    (void)ip_out;
+    (void)ip_out_len;
+    (void)user;
+    return -EIO;
+}
+
+static int doh_bad_ip(const char *hostname, char *ip_out, size_t ip_out_len,
+                      void *user) {
+    (void)hostname;
+    (void)user;
+    if (ip_out_len < 8) {
+        return -1;
+    }
+    memcpy(ip_out, "notanip", 8);
+    return 0;
+}
+
+static void test_udp_doh_and_cache_flush(void) {
+    mock_udp_dns_t mock;
+    char server_buf[64];
+    struct dpicore core;
+    dpi_loop_t *loop = NULL;
+    dpi_dns_t *dns = NULL;
+    pthread_t th;
+    resolve_ctx_t ctx;
+    int doh_calls = 0;
+
+    T_CHECK_EQ(mock_udp_start(&mock), 0);
+    if (mock.fd < 0) {
+        return;
+    }
+    snprintf(server_buf, sizeof(server_buf), "127.0.0.1:%u",
+             (unsigned)mock.port);
+
+    memset(&core, 0, sizeof(core));
+    pthread_mutex_init(&core.stats_lock, NULL);
+    T_CHECK_EQ(dpi_loop_init(&loop), 0);
+    core.loop = loop;
+    T_CHECK_EQ(pthread_create(&th, NULL, loop_thread, loop), 0);
+
+    T_CHECK_EQ(dpi_dns_create(&core, server_buf, 300, &dns), 0);
+    T_CHECK(dns != NULL);
+
+    if (dns) {
+        int seen_before;
+
+        /* 1. Custom UDP DNS (non-standard loopback port) resolves A record. */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "mock.example", 443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_EQ(ctx.addr.ss_family, AF_INET);
+        T_CHECK_MEM_EQ(&((struct sockaddr_in *)(void *)&ctx.addr)->sin_addr,
+                       "\xcb\x00\x71\x2a", 4); /* 203.0.113.42 */
+        ctx_destroy(&ctx);
+
+        seen_before = __atomic_load_n(&mock.queries_seen, __ATOMIC_RELAXED);
+        T_CHECK_EQ(seen_before, 1);
+
+        /* 2. Second lookup hits cache without hitting UDP server. */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "mock.example", 8443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_EQ(((struct sockaddr_in *)(void *)&ctx.addr)->sin_port,
+                   htons(8443));
+        ctx_destroy(&ctx);
+        T_CHECK_EQ(__atomic_load_n(&mock.queries_seen, __ATOMIC_RELAXED),
+                   seen_before);
+
+        /* 3. A NODATA -> AAAA fallback on custom UDP DNS. */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "aaaa.example", 443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_EQ(ctx.addr.ss_family, AF_INET6);
+        T_CHECK_EQ(((struct sockaddr_in6 *)(void *)&ctx.addr)
+                       ->sin6_addr.s6_addr[15],
+                   0x42);
+        ctx_destroy(&ctx);
+
+        /* 4. Custom UDP DNS NXDOMAIN fails closed (does not leak to system). */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "fail.example", 443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK(ctx.err != 0);
+        ctx_destroy(&ctx);
+
+        /* 5. Switching to DoH flushes cache immediately so mock.example re-resolves! */
+        dpi_dns_set_doh(dns, doh_alt, &doh_calls);
+        T_CHECK_EQ(dpi_dns_update(dns, "https://1.1.1.1/dns-query", 300), 0);
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "mock.example", 443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_EQ(ctx.addr.ss_family, AF_INET);
+        T_CHECK_MEM_EQ(&((struct sockaddr_in *)(void *)&ctx.addr)->sin_addr,
+                       "\xc6\x33\x64\x4d", 4); /* 198.51.100.77 */
+        ctx_destroy(&ctx);
+        T_CHECK_EQ(__atomic_load_n(&doh_calls, __ATOMIC_RELAXED), 1);
+
+        /* 6. DoH failure fails closed even for "localhost" (no system leak). */
+        dpi_dns_set_doh(dns, doh_fail, NULL);
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "localhost", 80, resolve_cb, &ctx), 0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK(ctx.err != 0);
+        ctx_destroy(&ctx);
+
+        /* 7. DoH returning invalid IP fails closed. */
+        dpi_dns_set_doh(dns, doh_bad_ip, NULL);
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "localhost", 80, resolve_cb, &ctx), 0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK(ctx.err != 0);
+        ctx_destroy(&ctx);
+
+        /* 8. DoH URL configured without callback fails closed. */
+        dpi_dns_set_doh(dns, NULL, NULL);
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "localhost", 80, resolve_cb, &ctx), 0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK(ctx.err != 0);
+        ctx_destroy(&ctx);
+
+        /* 9. Explicit cache flush resets cache. */
+        dpi_dns_set_doh(dns, doh_alt, &doh_calls);
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "cached.example", 443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        ctx_destroy(&ctx);
+        dpi_dns_flush_cache(dns);
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "cached.example", 443, resolve_cb, &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        ctx_destroy(&ctx);
+        T_CHECK_EQ(__atomic_load_n(&doh_calls, __ATOMIC_RELAXED), 3);
+
+        dpi_dns_destroy(dns);
+    }
+
+    dpi_loop_stop(loop);
+    pthread_join(th, NULL);
+    dpi_loop_free(loop);
+    pthread_mutex_destroy(&core.stats_lock);
+    mock_udp_stop(&mock);
+}
+
+static void test_engine_dns_update(void) {
+    dpi_config_t cfg;
+    dpicore_t *core = NULL;
+
+    dpi_config_default(&cfg);
+    cfg.http_port = 0;
+    cfg.socks_port = 0;
+    cfg.pac_port = 0;
+    cfg.enable_http = false;
+    cfg.enable_socks = false;
+    cfg.enable_pac = false;
+    dpi_config_set_dns_server(&cfg, "https://1.1.1.1/dns-query");
+
+    core = dpicore_create(&cfg, NULL, NULL);
+    T_CHECK(core != NULL);
+    if (!core) {
+        return;
+    }
+    dpicore_set_doh_callback(core, doh_fake, NULL);
+    T_CHECK_EQ(dpicore_start(core), 0);
+
+    dpi_config_set_dns_server(&cfg, "208.67.222.222:443");
+    T_CHECK_EQ(dpicore_update_config(core, &cfg), 0);
+    dpicore_flush_dns_cache(core);
+
+    dpi_config_set_dns_server(&cfg, "https://8.8.8.8/dns-query");
+    T_CHECK_EQ(dpicore_update_config(core, &cfg), 0);
+
+    T_CHECK_EQ(dpicore_stop(core), 0);
+    dpicore_destroy(core);
+}
+
 int test_dns_suite(void) {
     int before = g_failures;
 
     T_SUITE_BEGIN("dns");
     test_codec();
     test_parse();
+    test_classify();
+    test_wire_helpers();
     test_resolver();
+    test_udp_doh_and_cache_flush();
+    test_engine_dns_update();
     return g_failures - before;
 }

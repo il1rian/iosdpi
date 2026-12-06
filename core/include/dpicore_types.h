@@ -43,8 +43,8 @@ extern "C" {
 #define DPI_MAX_LOG_LINE 512
 /* PAC bypass list buffer. */
 #define DPI_MAX_PAC_RULES 512
-/* DNS server string buffer ("ip" or "ip:port"). */
-#define DPI_MAX_DNS_SERVER 64
+/* DNS server string buffer ("ip", "ip:port", "[v6]:port", or "https://..."). */
+#define DPI_MAX_DNS_SERVER 256
 
 /* ------------------------------------------------------------------ */
 /* Strategy flags. Combine with bitwise OR into dpi_config_t.flags.    */
@@ -112,6 +112,17 @@ typedef int (*dpi_doh_fn)(const char *hostname, char *ip_out, size_t ip_out_len,
                           void *user);
 
 /* ------------------------------------------------------------------ */
+/* DNS endpoint classification.                                       */
+/* ------------------------------------------------------------------ */
+
+typedef enum dpi_dns_kind {
+    DPI_DNS_INVALID = -1,
+    DPI_DNS_SYSTEM = 0,
+    DPI_DNS_UDP = 1,
+    DPI_DNS_DOH = 2
+} dpi_dns_kind_t;
+
+/* ------------------------------------------------------------------ */
 /* Configuration.                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -156,7 +167,7 @@ typedef struct dpi_config {
     bool verbose;
 
     /* --- DNS ------------------------------------------------------- */
-    char dns_server[DPI_MAX_DNS_SERVER]; /* "ip" / "ip:port"; empty=system  */
+    char dns_server[DPI_MAX_DNS_SERVER]; /* "ip", "ip:port", "https://..."; empty=system */
     uint16_t dns_cache_ttl_sec;          /* default 300                     */
 
     /* --- PAC ------------------------------------------------------- */

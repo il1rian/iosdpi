@@ -11,6 +11,10 @@ struct ContentView: View {
     @State private var showAllStats = false
     @State private var toastText: String?
     @State private var toastToken = UUID()
+    @State private var showCustomDNSInput = false
+    @State private var customDNSDraft = ""
+    @State private var customDNSError: String?
+    @FocusState private var dnsFieldFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -20,11 +24,13 @@ struct ContentView: View {
                 portsSection
                 statsSection
                 strategySection
+                dnsSection
                 keepAliveSection
                 LogSectionView(logStore: model.logStore) {
                     model.clearLogs()
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("iosdpi")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -32,6 +38,31 @@ struct ContentView: View {
                         Image(systemName: "square.and.arrow.up")
                             .accessibilityLabel("Share diagnostics")
                     }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        dnsFieldFocused = false
+                    }
+                }
+            }
+            .onAppear {
+                if customDNSDraft.isEmpty && !model.customDNSServer.isEmpty {
+                    customDNSDraft = model.customDNSServer
+                }
+                if model.dnsProvider == .custom {
+                    showCustomDNSInput = true
+                }
+            }
+            .onChangeCompat(of: model.dnsProvider) { provider in
+                showCustomDNSInput = (provider == .custom)
+                if provider == .custom && !model.customDNSServer.isEmpty {
+                    customDNSDraft = model.customDNSServer
+                }
+            }
+            .onChangeCompat(of: model.customDNSServer) { updated in
+                if !updated.isEmpty {
+                    customDNSDraft = updated
                 }
             }
             .sheet(isPresented: $showingCustomTuning) {
@@ -113,7 +144,7 @@ struct ContentView: View {
                                 .monospacedDigit()
                         }
                     }
-                    Text("iosdpi \(model.versionText) · \(model.selectedPreset.displayName)")
+                    Text("iosdpi \(model.versionText) · \(model.selectedPreset.displayName) · \(model.dnsSummaryText)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -179,6 +210,7 @@ struct ContentView: View {
             StatItem(title: "TCP splits", value: "\(model.stats.tcp_split_applied)"),
             StatItem(title: "TTL disorders", value: "\(model.stats.ttl_disorder_applied)"),
             StatItem(title: "DNS hits / misses", value: "\(model.stats.dns_cache_hits) / \(model.stats.dns_cache_misses)"),
+            StatItem(title: "DNS failures", value: "\(model.stats.dns_failures)"),
             StatItem(title: "Timeouts", value: "\(model.stats.timeouts)"),
             StatItem(title: "Failed", value: "\(model.stats.connections_failed)")
         ]
@@ -273,6 +305,125 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - DNS
+
+    private var dnsSection: some View {
+        Section {
+            ForEach(DNSProvider.allCases) { provider in
+                Button {
+                    Haptics.selection()
+                    selectDNSProvider(provider)
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(provider.displayName)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text(dnsSubtitle(for: provider))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        if model.dnsProvider == provider {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showCustomDNSInput || model.dnsProvider == .custom {
+                HStack(spacing: 8) {
+                    TextField("https://1.1.1.1/dns-query or 208.67.222.222:443", text: $customDNSDraft)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .submitLabel(.done)
+                        .focused($dnsFieldFocused)
+                        .onSubmit {
+                            applyCustomDNS()
+                        }
+                        .onChangeCompat(of: customDNSDraft) { _ in
+                            customDNSError = nil
+                        }
+
+                    Button("Apply") {
+                        applyCustomDNS()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(customDNSDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                let trimmedDraft = customDNSDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let liveValidation = trimmedDraft.isEmpty ? nil : DNSEndpointParser.validate(trimmedDraft)
+
+                if let errorText = customDNSError ?? liveValidation?.errorMessage {
+                    Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                } else if case .valid(_, true, true) = liveValidation {
+                    Label("Tip: IP-based DoH URLs (e.g. https://1.1.1.1/dns-query) work even if ISP DNS blocks the DoH domain.", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("DNS")
+        } footer: {
+            Text("Encrypted DoH or custom-port UDP DNS bypasses ISP port-53 blocking. Switching DNS flushes the cache immediately.")
+        }
+    }
+
+    private func dnsSubtitle(for provider: DNSProvider) -> String {
+        if provider == .custom && !model.customDNSServer.isEmpty {
+            return model.customDNSServer
+        }
+        return provider.subtitle
+    }
+
+    private func selectDNSProvider(_ provider: DNSProvider) {
+        if provider == .custom {
+            showCustomDNSInput = true
+            customDNSError = nil
+            if customDNSDraft.isEmpty && !model.customDNSServer.isEmpty {
+                customDNSDraft = model.customDNSServer
+            }
+            if DNSEndpointParser.validate(model.customDNSServer).isValid {
+                model.selectDNSProvider(.custom)
+                showToast("Custom DNS applied")
+            } else {
+                dnsFieldFocused = true
+            }
+            return
+        }
+
+        showCustomDNSInput = false
+        customDNSError = nil
+        dnsFieldFocused = false
+        model.selectDNSProvider(provider)
+        showToast("\(provider.displayName) applied")
+    }
+
+    private func applyCustomDNS() {
+        if let err = model.applyCustomDNS(customDNSDraft) {
+            customDNSError = err
+            Haptics.notify(.error)
+        } else {
+            customDNSError = nil
+            customDNSDraft = model.customDNSServer
+            dnsFieldFocused = false
+            Haptics.notify(.success)
+            showToast("Custom DNS applied")
+        }
+    }
+
     // MARK: - Keep-alive
 
     private var keepAliveSection: some View {
@@ -331,6 +482,7 @@ struct ContentView: View {
             "Version: \(model.versionText)",
             "Status: \(model.statusText)",
             "Preset: \(model.selectedPreset.displayName)",
+            "DNS: \(model.dnsSummaryText)",
             "Ports: HTTP \(model.httpPort), SOCKS5 \(model.socksPort), PAC \(model.pacPort)",
             "",
             "Stats:"

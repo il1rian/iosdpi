@@ -212,6 +212,7 @@ struct StrategyTesterView: View {
 
     var body: some View {
         Form {
+            dnsSection
             urlsSection
             presetsSection
             runSection
@@ -235,6 +236,48 @@ struct StrategyTesterView: View {
                     urlFieldFocused = false
                 }
             }
+        }
+    }
+
+    private var availableDNSProviders: [DNSProvider] {
+        DNSProvider.allCases.filter {
+            $0 != .custom || DNSEndpointParser.validate(model.customDNSServer).isValid
+        }
+    }
+
+    private var dnsSection: some View {
+        Section {
+            Picker(
+                "Active DNS",
+                selection: Binding(
+                    get: { model.dnsProvider },
+                    set: { newProvider in
+                        Haptics.selection()
+                        model.selectDNSProvider(newProvider)
+                    }
+                )
+            ) {
+                ForEach(availableDNSProviders) { provider in
+                    Text(provider.displayName).tag(provider)
+                }
+            }
+            .disabled(model.isTesting)
+
+            if model.dnsProvider == .custom && !model.customDNSServer.isEmpty {
+                Text(model.customDNSServer)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else if let endpoint = model.dnsProvider.endpoint, !endpoint.isEmpty {
+                Text(endpoint)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("DNS")
+        } footer: {
+            Text("Tests run with the selected DNS active. Configure a custom DoH or UDP endpoint on the main screen.")
         }
     }
 

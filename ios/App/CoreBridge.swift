@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct LogEntry: Identifiable, Equatable, Sendable {
@@ -30,6 +31,19 @@ private func dpiLogTrampoline(level: dpi_log_level_t,
     bridge.receiveLog(level: level, text: text)
 }
 
+/// C DoH callback. Runs on a C DNS worker pthread (never on the event loop).
+private func dpiDoHTrampoline(hostname: UnsafePointer<CChar>?,
+                              ipOut: UnsafeMutablePointer<CChar>?,
+                              ipOutLen: Int,
+                              user: UnsafeMutableRawPointer?) -> Int32 {
+    guard let hostname, let ipOut, ipOutLen > 0, let user else {
+        return -EINVAL
+    }
+    let bridge = Unmanaged<CoreBridge>.fromOpaque(user).takeUnretainedValue()
+    let host = String(cString: hostname)
+    return bridge.performDoHQuery(host: host, ipOut: ipOut, ipOutLen: ipOutLen)
+}
+
 /// The single Swift facade over the C engine. All engine calls and all
 /// fixed-size string helpers live here so the rest of the app never has to
 /// deal with C tuples or opaque pointers.
@@ -41,6 +55,7 @@ final class CoreBridge: @unchecked Sendable {
 
     private let stateLock = NSLock()
     private let logLock = NSLock()
+    private let dohResolver = DoHResolver()
     private let lifecycleQueue = DispatchQueue(label: "com.iosdpi.core.lifecycle", qos: .userInitiated)
     private var ring: [LogEntry] = []
     private var pendingEntries: [LogEntry] = []
@@ -64,12 +79,22 @@ final class CoreBridge: @unchecked Sendable {
 
         var cfg = config
         let user = Unmanaged.passUnretained(self).toOpaque()
+        let dnsStr = dnsServer(in: config)
+        dohResolver.setEndpoint(urlString: dnsStr)
+
         guard let handle = dpicore_create(&cfg, dpiLogTrampoline, user) else {
+            dohResolver.setEndpoint(urlString: "")
             return -12 // -ENOMEM
+        }
+        if dohResolver.hasEndpoint {
+            dpicore_set_doh_callback(handle, dpiDoHTrampoline, user)
+        } else {
+            dpicore_set_doh_callback(handle, nil, nil)
         }
         let rc = dpicore_start(handle)
         if rc != 0 {
             dpicore_destroy(handle)
+            dohResolver.setEndpoint(urlString: "")
             return rc
         }
         core = handle
@@ -86,6 +111,7 @@ final class CoreBridge: @unchecked Sendable {
         guard let handle = core else { return 0 }
         let rc = dpicore_stop(handle)
         dpicore_destroy(handle)
+        dohResolver.setEndpoint(urlString: "")
         core = nil
         lastConfig = nil
         return rc
@@ -118,7 +144,7 @@ final class CoreBridge: @unchecked Sendable {
         }
     }
 
-    /// Live strategy update. Listener ports cannot change while running.
+    /// Live strategy and DNS update. Listener ports cannot change while running.
     @discardableResult
     func update(config: dpi_config_t) -> Int32 {
         stateLock.lock()
@@ -126,9 +152,50 @@ final class CoreBridge: @unchecked Sendable {
 
         guard let handle = core else { return -22 } // -EINVAL
         var cfg = config
+        let dnsStr = dnsServer(in: config)
+        dohResolver.setEndpoint(urlString: dnsStr)
+        let user = Unmanaged.passUnretained(self).toOpaque()
+        if dohResolver.hasEndpoint {
+            dpicore_set_doh_callback(handle, dpiDoHTrampoline, user)
+        } else {
+            dpicore_set_doh_callback(handle, nil, nil)
+        }
         let rc = dpicore_update_config(handle, &cfg)
         if rc == 0 { lastConfig = config }
         return rc
+    }
+
+    func flushDNSCache() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard let handle = core else { return }
+        dpicore_flush_dns_cache(handle)
+    }
+
+    func performDoHQuery(host: String, ipOut: UnsafeMutablePointer<CChar>, ipOutLen: Int) -> Int32 {
+        switch dohResolver.resolve(hostname: host) {
+        case .success(let ip):
+            let utf8 = Array(ip.utf8)
+            guard utf8.count < ipOutLen else {
+                receiveLog(
+                    level: dpi_log_level_t(rawValue: 3),
+                    text: "[WARN] dns: DoH IP '\(ip)' exceeds buffer for \(host)"
+                )
+                return -ENOSPC
+            }
+            for i in 0..<utf8.count {
+                ipOut[i] = CChar(bitPattern: utf8[i])
+            }
+            ipOut[utf8.count] = 0
+            return 0
+        case .failure(let err):
+            let endpoint = dohResolver.currentEndpointString ?? "DoH"
+            receiveLog(
+                level: dpi_log_level_t(rawValue: 3),
+                text: "[WARN] dns: DoH query via \(endpoint) failed for \(host): \(err.detail)"
+            )
+            return err.code < 0 ? err.code : -EHOSTUNREACH
+        }
     }
 
     /// Snapshot of the last successfully applied config, for tester restore.

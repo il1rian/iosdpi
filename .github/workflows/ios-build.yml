@@ -29,6 +29,10 @@ jobs:
       - name: Build + run C suite (forced poll backend)
         working-directory: core
         run: make clean && make asan EXTRA_DEFS=-DDPI_FORCE_POLL
+      - name: Config export/import unit tests
+        run: |
+          swiftc ios/App/ConfigExport.swift tools/config-export-tests/main.swift -o /tmp/config-export-tests
+          /tmp/config-export-tests
 
   build-ios-ipa:
     name: Build unsigned iOS IPA (Xcode 27 / iOS 27 SDK)

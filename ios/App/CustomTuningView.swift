@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Draft-based editor: every control edits local state, Save copies it into
 /// AppModel and marks the preset Custom, Cancel or swipe-dismiss leaves AppModel untouched.
@@ -35,6 +36,9 @@ struct CustomTuningView: View {
     @State private var httpPortText: String
     @State private var socksPortText: String
     @State private var pacPortText: String
+    @State private var showingImportConfig = false
+    @State private var copiedShareTitle: String?
+    @State private var copyToken = UUID()
 
     init(model: AppModel) {
         self.model = model
@@ -214,6 +218,41 @@ struct CustomTuningView: View {
                 }
 
                 Section {
+                    Button {
+                        copyShareValue(draftShareLink, title: "Share link")
+                    } label: {
+                        shareRow(title: "Copy Share Link", systemImage: "link", isCopied: copiedShareTitle == "Share link")
+                    }
+                    .disabled(validatedDraftConfig == nil)
+
+                    ShareLink(item: draftShareLink) {
+                        shareRow(title: "Share…", systemImage: "square.and.arrow.up", isCopied: false)
+                    }
+                    .disabled(validatedDraftConfig == nil)
+
+                    Button {
+                        copyShareValue(draftShareJSON, title: "JSON")
+                    } label: {
+                        shareRow(title: "Copy JSON", systemImage: "doc.text", isCopied: copiedShareTitle == "JSON")
+                    }
+                    .disabled(validatedDraftConfig == nil)
+
+                    Button {
+                        showingImportConfig = true
+                    } label: {
+                        shareRow(title: "Import Config…", systemImage: "tray.and.arrow.down", isCopied: false)
+                    }
+                } header: {
+                    Text("Share configuration")
+                } footer: {
+                    if validatedDraftConfig == nil {
+                        Text("Export uses the values edited above. Fix the highlighted ports or DNS first, then sharing is available. Importing a config validates it, then applies it like Save and restarts the engine if it is running.")
+                    } else {
+                        Text("The share link is a compact iosdpi:// link; the JSON is human-readable for GitHub issues. Export uses the values edited above (tap Save to keep them). Importing validates the config, then applies it like Save and restarts the engine if it is running.")
+                    }
+                }
+
+                Section {
                     Button(role: .destructive) {
                         resetToDefaults()
                     } label: {
@@ -249,12 +288,106 @@ struct CustomTuningView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showingImportConfig) {
+                ConfigImportView(model: model) { config in
+                    if model.applyShareableConfig(config) == nil {
+                        dismiss()
+                        return true
+                    }
+                    Haptics.notify(.error)
+                    return false
+                }
+            }
         }
     }
 
     private var dnsValidationError: String? {
         guard dnsProvider == .custom else { return nil }
         return DNSEndpointParser.validate(customDNSServer).errorMessage
+    }
+
+    // MARK: - Share configuration
+
+    /// Shareable snapshot of this draft, including strategy bits inherited
+    /// from the active preset. Invalid ports are represented as 0 so the
+    /// validated config (and therefore export) stays unavailable until fixed.
+    private var draftShareableConfig: ShareableConfig {
+        let bits = model.strategyBitsForSharing()
+        return ShareableConfig(
+            ttl: ttl,
+            ttlDelayMs: ttlDelayMs,
+            chunkDelayMs: chunkDelayMs,
+            tcpSplitCount: tcpSplitCount,
+            tlsRecordCount: tlsRecordCount,
+            splitOffset: splitOffset,
+            initialWaitMs: initialWaitMs,
+            padTarget: padTarget,
+            padEnabled: padEnabled,
+            fastRetransmit: fastRetransmit,
+            httpHostMixCase: httpHostMixCase,
+            httpHostMixSpace: httpHostMixSpace,
+            oobInject: oobInject,
+            verbose: verbose,
+            tlsRecordSplit: bits.tlsRecordSplit,
+            tcpSplit: bits.tcpSplit,
+            ttlDisorder: bits.ttlDisorder,
+            dnsProvider: dnsProvider.rawValue,
+            customDNSServer: customDNSServer,
+            pacBypass: pacBypass,
+            httpPort: parsedHTTPPort.map { Int($0) } ?? 0,
+            socksPort: parsedSOCKSPort.map { Int($0) } ?? 0,
+            pacPort: parsedPACPort.map { Int($0) } ?? 0
+        )
+    }
+
+    private var validatedDraftConfig: ShareableConfig? {
+        try? draftShareableConfig.validated { candidate in
+            DNSEndpointParser.validate(candidate).errorMessage
+        }
+    }
+
+    private var draftShareLink: String {
+        validatedDraftConfig.flatMap { try? $0.shareLink() } ?? ""
+    }
+
+    private var draftShareJSON: String {
+        validatedDraftConfig.flatMap { try? $0.jsonString(pretty: true) } ?? ""
+    }
+
+    @ViewBuilder
+    private func shareRow(title: String, systemImage: String, isCopied: Bool) -> some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+            Spacer()
+            if isCopied {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func copyShareValue(_ value: String, title: String) {
+        guard validatedDraftConfig != nil, !value.isEmpty else {
+            Haptics.notify(.error)
+            return
+        }
+        UIPasteboard.general.string = value
+        Haptics.impact(.light)
+        let token = UUID()
+        copyToken = token
+        withAnimation(.easeInOut(duration: 0.15)) {
+            copiedShareTitle = title
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if copyToken == token && copiedShareTitle == title {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    copiedShareTitle = nil
+                }
+            }
+        }
     }
 
     private var parsedHTTPPort: UInt16? {
@@ -365,6 +498,150 @@ struct CustomTuningView: View {
             Haptics.notify(.success)
         }
         dismiss()
+    }
+}
+
+/// Paste-and-validate import sheet. Validation is strict; nothing is
+/// applied until the user taps Apply after seeing the preview.
+private struct ConfigImportView: View {
+    let model: AppModel
+    var onApply: (ShareableConfig) -> Bool
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var input = ""
+    @State private var errorMessage: String?
+    @State private var validatedConfig: ShareableConfig?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $input)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(height: 180)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Share link or JSON")
+                } footer: {
+                    Text("Paste an iosdpi:// share link or the JSON exported from Custom tuning. Surrounding blank lines are ignored.")
+                }
+
+                Section {
+                    HStack(spacing: 12) {
+                        Button {
+                            pasteFromClipboard()
+                        } label: {
+                            Label("Paste from Clipboard", systemImage: "doc.on.doc")
+                        }
+
+                        Spacer()
+
+                        Button {
+                            validateInput()
+                        } label: {
+                            Label("Validate", systemImage: "checkmark.seal")
+                        }
+                        .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text("Validate first, check the preview, then apply. Applying works like Save: it becomes the Custom preset and restarts the engine if it is running.")
+                }
+
+                if let config = validatedConfig {
+                    Section("Preview") {
+                        previewRow(title: "TTL", value: "\(config.ttl) · delay \(config.ttlDelayMs) ms")
+                        previewRow(title: "Splits", value: "TCP ×\(config.tcpSplitCount) · TLS records ×\(config.tlsRecordCount)")
+                        previewRow(title: "Delays", value: "Chunk \(config.chunkDelayMs) ms · initial wait \(config.initialWaitMs) ms")
+                        previewRow(
+                            title: "Ports",
+                            value: "HTTP \(config.httpPort) · SOCKS5 \(config.socksPort) · PAC \(config.pacPort)"
+                        )
+                        previewRow(title: "DNS", value: dnsPreviewText(for: config))
+                        if !config.pacBypass.isEmpty {
+                            previewRow(title: "PAC bypass", value: config.pacBypass)
+                        }
+
+                        Button {
+                            if onApply(config) {
+                                dismiss()
+                            }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Label("Apply Configuration", systemImage: "checkmark")
+                                Spacer()
+                            }
+                        }
+                        .disabled(model.isTransitioning)
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Import config")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                }
+            }
+            .onChangeCompat(of: input) { _ in
+                validatedConfig = nil
+                errorMessage = nil
+            }
+        }
+    }
+
+    private func previewRow(title: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.system(.subheadline, design: .monospaced))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func dnsPreviewText(for config: ShareableConfig) -> String {
+        let name = DNSProvider(rawValue: config.dnsProvider)?.displayName ?? config.dnsProvider
+        if config.dnsProvider == DNSProvider.custom.rawValue {
+            return "\(name) (\(config.customDNSServer))"
+        }
+        return name
+    }
+
+    private func pasteFromClipboard() {
+        guard let clipboard = UIPasteboard.general.string,
+              !clipboard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = "Clipboard is empty. Copy a share link or JSON first."
+            Haptics.notify(.error)
+            return
+        }
+        input = clipboard
+        errorMessage = nil
+        validatedConfig = nil
+    }
+
+    private func validateInput() {
+        switch model.parseShareableConfig(input) {
+        case .success(let config):
+            validatedConfig = config
+            errorMessage = nil
+            Haptics.impact(.light)
+        case .failure(let error):
+            validatedConfig = nil
+            errorMessage = error.userMessage
+            Haptics.notify(.error)
+        }
     }
 }
 

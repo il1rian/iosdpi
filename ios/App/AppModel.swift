@@ -515,6 +515,123 @@ final class AppModel: ObservableObject {
         restartForConfigChange()
     }
 
+    // MARK: - Shareable config export / import
+
+    /// Effective strategy bits that have no Custom tuning toggle. Derived
+    /// from the built config so a shared config reproduces the exact flags
+    /// the engine would run with right now.
+    func strategyBitsForSharing() -> (tlsRecordSplit: Bool, tcpSplit: Bool, ttlDisorder: Bool) {
+        let flags = buildConfig().flags
+        return (
+            (flags & StrategyFlag.tlsRecordSplit) != 0,
+            (flags & StrategyFlag.tcpSplit) != 0,
+            (flags & StrategyFlag.ttlDisorder) != 0
+        )
+    }
+
+    /// Snapshot of the currently saved tuning values as a shareable config.
+    func makeShareableConfig() -> ShareableConfig {
+        let bits = strategyBitsForSharing()
+        return ShareableConfig(
+            ttl: ttl,
+            ttlDelayMs: ttlDelayMs,
+            chunkDelayMs: chunkDelayMs,
+            tcpSplitCount: tcpSplitCount,
+            tlsRecordCount: tlsRecordCount,
+            splitOffset: splitOffset,
+            initialWaitMs: initialWaitMs,
+            padTarget: padTarget,
+            padEnabled: padEnabled,
+            fastRetransmit: fastRetransmit,
+            httpHostMixCase: httpHostMixCase,
+            httpHostMixSpace: httpHostMixSpace,
+            oobInject: oobInject,
+            verbose: verbose,
+            tlsRecordSplit: bits.tlsRecordSplit,
+            tcpSplit: bits.tcpSplit,
+            ttlDisorder: bits.ttlDisorder,
+            dnsProvider: dnsProvider.rawValue,
+            customDNSServer: customDNSServer,
+            pacBypass: pacBypass,
+            httpPort: Int(httpPort),
+            socksPort: Int(socksPort),
+            pacPort: Int(pacPort)
+        )
+    }
+
+    /// Parses and fully validates pasted text (share link or JSON) using the
+    /// app DNS validator. The failure case carries a user-facing message and
+    /// state is never mutated.
+    func parseShareableConfig(_ raw: String) -> Result<ShareableConfig, ShareableConfigError> {
+        do {
+            let config = try ShareableConfig.decode(raw) { candidate in
+                DNSEndpointParser.validate(candidate).errorMessage
+            }
+            return .success(config)
+        } catch let error as ShareableConfigError {
+            return .failure(error)
+        } catch {
+            return .failure(.malformedData)
+        }
+    }
+
+    /// Applies a validated shareable config through the same commit path as
+    /// saving Custom tuning (preset becomes Custom; the engine restarts when
+    /// running so listener ports and DNS take effect). Returns a user-facing
+    /// error string, or nil on success.
+    @discardableResult
+    func applyShareableConfig(_ config: ShareableConfig) -> String? {
+        let validated: ShareableConfig
+        do {
+            validated = try config.validated { candidate in
+                DNSEndpointParser.validate(candidate).errorMessage
+            }
+        } catch let error as ShareableConfigError {
+            return error.userMessage
+        } catch {
+            return "This configuration could not be read. Paste a share link or JSON exported from iosdpi."
+        }
+
+        ttl = validated.ttl
+        ttlDelayMs = validated.ttlDelayMs
+        chunkDelayMs = validated.chunkDelayMs
+        tcpSplitCount = validated.tcpSplitCount
+        tlsRecordCount = validated.tlsRecordCount
+        splitOffset = validated.splitOffset
+        initialWaitMs = validated.initialWaitMs
+        padTarget = validated.padTarget
+        padEnabled = validated.padEnabled
+        fastRetransmit = validated.fastRetransmit
+        httpHostMixCase = validated.httpHostMixCase
+        httpHostMixSpace = validated.httpHostMixSpace
+        oobInject = validated.oobInject
+        verbose = validated.verbose
+
+        var flags: UInt32 = 0
+        flags = Self.setFlag(flags, StrategyFlag.tlsRecordSplit, validated.tlsRecordSplit)
+        flags = Self.setFlag(flags, StrategyFlag.tcpSplit, validated.tcpSplit)
+        flags = Self.setFlag(flags, StrategyFlag.ttlDisorder, validated.ttlDisorder)
+        flags = Self.setFlag(flags, StrategyFlag.httpHostMix, validated.httpHostMixCase || validated.httpHostMixSpace)
+        flags = Self.setFlag(flags, StrategyFlag.tlsPad, validated.padEnabled)
+        flags = Self.setFlag(flags, StrategyFlag.oob, validated.oobInject)
+        strategyFlags = flags
+
+        if validated.dnsProvider == DNSProvider.custom.rawValue,
+           case .valid(let normalized, _, _) = DNSEndpointParser.validate(validated.customDNSServer) {
+            customDNSServer = normalized
+        } else if validated.dnsProvider != DNSProvider.custom.rawValue {
+            customDNSServer = validated.customDNSServer
+        }
+        dnsProvider = DNSProvider(rawValue: validated.dnsProvider) ?? .system
+        pacBypass = validated.pacBypass
+        httpPort = UInt16(validated.httpPort)
+        socksPort = UInt16(validated.socksPort)
+        pacPort = UInt16(validated.pacPort)
+
+        commitCustomTuning()
+        return nil
+    }
+
     // MARK: - DNS settings
 
     func selectDNSProvider(_ provider: DNSProvider) {

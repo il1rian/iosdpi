@@ -31,6 +31,9 @@ extern "C" {
 
 /* Maximum number of transport chunks the send pipeline may produce. */
 #define DPI_MAX_DESYNC_CHUNKS 12
+/* Effective cap for TCP-split slicing (slice_lengths); the plan itself may
+ * still grow beyond this via the TTL fast-retransmit tail expansion. */
+#define DPI_MAX_TCP_SPLIT 8
 /* Maximum bytes buffered before the initial-payload decision. */
 #define DPI_MAX_INITIAL_BUF 16384
 /* Maximum SNI hostname length accepted from a ClientHello. */
@@ -142,7 +145,7 @@ typedef struct dpi_config {
 
     /* --- Stage A / Stage B split tuning ---------------------------- */
     uint16_t split_offset;     /* 0 = auto (SNI midpoint)                   */
-    uint8_t tcp_split_count;   /* 2..DPI_MAX_DESYNC_CHUNKS, default 3       */
+    uint8_t tcp_split_count;   /* 2..DPI_MAX_TCP_SPLIT, default 3           */
     uint8_t tls_record_count;  /* 2..4 records for tls_rec_split            */
     uint16_t chunk_delay_ms;   /* inter-segment delay, 0..10                */
 

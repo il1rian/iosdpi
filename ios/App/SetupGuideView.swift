@@ -10,10 +10,10 @@ struct SetupGuideView: View {
     var body: some View {
         Form {
             Section {
-                StepRow(number: 1, text: "Open Settings, tap Wi-Fi, then tap the blue (i) next to your network.")
-                StepRow(number: 2, text: "Tap Configure Proxy, then Manual.")
-                StepRow(number: 3, text: "Choose Automatic and enter the PAC URL below.")
-                StepRow(number: 4, text: "Return to iosdpi and tap Start. Keep the app in the foreground, or turn on Background keep-alive.")
+                StepRow(number: 1, text: "Start the engine in iosdpi (tap Start) and leave it running.")
+                StepRow(number: 2, text: "Open Settings, tap Wi-Fi, then tap the blue (i) next to your network.")
+                StepRow(number: 3, text: "Tap Configure Proxy, choose Automatic, and enter the PAC URL below.")
+                StepRow(number: 4, text: "Keep iosdpi in the foreground, or turn on Background keep-alive.")
                 StepRow(number: 5, text: "Open https://example.com to verify, then run the in-app Strategy Tester.")
             } header: {
                 Text("Wi-Fi proxy setup")

@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 *.o
 *.a
+tools/proxy_standalone

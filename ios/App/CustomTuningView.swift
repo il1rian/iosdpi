@@ -77,7 +77,7 @@ struct CustomTuningView: View {
                     Stepper(value: $chunkDelayMs, in: 0...10) {
                         Text("Chunk delay: \(chunkDelayMs) ms").monospacedDigit()
                     }
-                    Stepper(value: $tcpSplitCount, in: 2...12) {
+                    Stepper(value: $tcpSplitCount, in: 2...8) {
                         Text("TCP split count: \(tcpSplitCount)").monospacedDigit()
                     }
                     Stepper(value: $tlsRecordCount, in: 2...4) {
@@ -89,7 +89,7 @@ struct CustomTuningView: View {
                 } header: {
                     Text("Split tuning")
                 } footer: {
-                    Text("TCP split count is clamped by the core to 12 chunks. TLS record count splits the ClientHello into 2–4 valid records.")
+                    Text("TCP split count is clamped by the core to 8 chunks. TLS record count splits the ClientHello into 2–4 valid records.")
                 }
 
                 Section {

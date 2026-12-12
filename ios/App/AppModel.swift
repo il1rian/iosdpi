@@ -142,7 +142,11 @@ final class AppModel: ObservableObject {
         didSet {
             guard oldValue != keepAliveEnabled else { return }
             if keepAliveEnabled {
-                startKeepAlive()
+                // Only run the audio session while the engine is running;
+                // toggling on while stopped takes effect at engine start.
+                if isRunning && !isTransitioning {
+                    startKeepAlive()
+                }
             } else {
                 stopKeepAlive()
             }
@@ -163,6 +167,7 @@ final class AppModel: ObservableObject {
     // MARK: - Private
 
     private let keepAlive = BackgroundKeepAlive()
+    private var keepAliveCancellables: Set<AnyCancellable> = []
     private var pollTask: Task<Void, Never>?
     private var testerTask: Task<Void, Never>?
     private var activeTestID: UUID?
@@ -210,6 +215,24 @@ final class AppModel: ObservableObject {
 
         configurePreset(.tlsTcpSplit)
         statusText = "Stopped"
+
+        // Propagate every keep-alive state change (including audio-session
+        // interruptions handled inside BackgroundKeepAlive) back to the UI
+        // state, on the main actor.
+        keepAlive.$isActive
+            .sink { [weak self] value in
+                Task { @MainActor [weak self] in
+                    self?.keepAliveActive = value
+                }
+            }
+            .store(in: &keepAliveCancellables)
+        keepAlive.$errorText
+            .sink { [weak self] value in
+                Task { @MainActor [weak self] in
+                    self?.keepAliveError = value
+                }
+            }
+            .store(in: &keepAliveCancellables)
     }
 
     deinit {
@@ -430,10 +453,7 @@ final class AppModel: ObservableObject {
             self.isTransitioning = false
             self.isRunning = false
             self.resetStatsIfNeeded()
-            if self.keepAliveActive {
-                self.keepAlive.stop()
-                self.keepAliveActive = false
-            }
+            self.stopKeepAlive()
             if rc == 0 {
                 self.statusText = "Stopped"
                 CoreBridge.shared.note("Engine stopped")
@@ -471,14 +491,14 @@ final class AppModel: ObservableObject {
                     self.startPolling()
                 }
                 CoreBridge.shared.note("Engine restarted with the new configuration")
+                if self.keepAliveEnabled && !self.keepAliveActive {
+                    self.startKeepAlive()
+                }
                 Haptics.notify(.success)
             } else {
                 self.isRunning = false
                 self.resetStatsIfNeeded()
-                if self.keepAliveActive {
-                    self.keepAlive.stop()
-                    self.keepAliveActive = false
-                }
+                self.stopKeepAlive()
                 self.statusText = "Restart failed: \(Self.errnoText(rc))"
                 CoreBridge.shared.note("Engine restart failed: \(Self.errnoText(rc))")
                 Haptics.notify(.error)
@@ -730,7 +750,7 @@ final class AppModel: ObservableObject {
         ttl = Int(cfg.ttl)
         ttlDelayMs = Int(cfg.ttl_delay_ms)
         chunkDelayMs = Int(cfg.chunk_delay_ms)
-        tcpSplitCount = Int(cfg.tcp_split_count)
+        tcpSplitCount = min(max(Int(cfg.tcp_split_count), 2), 8)
         tlsRecordCount = Int(cfg.tls_record_count)
         splitOffset = Int(cfg.split_offset)
         initialWaitMs = Int(cfg.initial_wait_ms)

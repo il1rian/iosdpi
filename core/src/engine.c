@@ -16,7 +16,14 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifdef __APPLE__
+/* kqueue is the default backend on Apple platforms; defining
+ * DPI_FORCE_POLL (e.g. CI via EXTRA_DEFS=-DDPI_FORCE_POLL) selects the
+ * portable poll backend there as well, so both paths are exercised. */
+#if defined(__APPLE__) && !defined(DPI_FORCE_POLL)
+#define DPI_HAVE_KQUEUE 1
+#endif
+
+#if defined(DPI_HAVE_KQUEUE)
 #include <sys/event.h>
 #include <sys/time.h>
 #endif
@@ -71,7 +78,7 @@ struct dpi_loop {
     int wake_r;
     int wake_w;
 
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     int kq;
 #endif
 
@@ -284,7 +291,7 @@ static int loop_next_timeout(dpi_loop_t *loop) {
 /* -------------------------- wakeup -------------------------------- */
 
 static void loop_wake(dpi_loop_t *loop) {
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     struct kevent ev;
 
     if (loop->kq < 0) {
@@ -360,7 +367,7 @@ static struct loop_entry *find_entry(dpi_loop_t *loop, int fd) {
     return NULL;
 }
 
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
 static void kq_apply(dpi_loop_t *loop, int fd, int filter, int add) {
     struct kevent ev;
     int flags = add ? (EV_ADD | EV_ENABLE) : EV_DELETE;
@@ -401,7 +408,7 @@ int dpi_loop_add(dpi_loop_t *loop, int fd, uint32_t events, dpi_io_cb cb,
         e->events = events;
         e->cb = cb;
         e->user = user;
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
         kq_set(loop, e, events);
 #endif
         loop_wake(loop);
@@ -428,7 +435,7 @@ int dpi_loop_add(dpi_loop_t *loop, int fd, uint32_t events, dpi_io_cb cb,
     e->active = 1;
     loop->nentries++;
 
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     kq_set(loop, e, events);
 #endif
     loop_wake(loop);
@@ -446,7 +453,7 @@ int dpi_loop_mod(dpi_loop_t *loop, int fd, uint32_t events) {
         return -ENOENT;
     }
     e->events = events;
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     kq_set(loop, e, events);
 #endif
     loop_wake(loop);
@@ -464,7 +471,7 @@ int dpi_loop_del(dpi_loop_t *loop, int fd) {
     if (e == NULL) {
         return -ENOENT;
     }
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     kq_set(loop, e, 0);
 #endif
     i = (size_t)(e - loop->entries);
@@ -492,14 +499,14 @@ int dpi_loop_init(dpi_loop_t **out) {
     }
     loop->wake_r = -1;
     loop->wake_w = -1;
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     loop->kq = -1;
 #endif
     atomic_init(&loop->stop, 0);
     pthread_mutex_init(&loop->timer_lock, NULL);
     pthread_mutex_init(&loop->task_lock, NULL);
 
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     loop->kq = kqueue();
     if (loop->kq < 0) {
         int err = -errno;
@@ -582,7 +589,7 @@ void dpi_loop_free(dpi_loop_t *loop) {
     }
     loop->task_tail = NULL;
 
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
     if (loop->kq >= 0) {
         close(loop->kq);
     }
@@ -613,7 +620,7 @@ void dpi_loop_stop(dpi_loop_t *loop) {
 
 /* -------------------------- dispatch ------------------------------ */
 
-#ifndef __APPLE__
+#if !defined(DPI_HAVE_KQUEUE)
 static int loop_build_pfds(dpi_loop_t *loop) {
     size_t need = loop->nentries + 1;
     size_t i;
@@ -740,7 +747,7 @@ static void loop_dispatch_poll(dpi_loop_t *loop, int nfds) {
         e->cb(loop, item->fd, ev, e->user);
     }
 }
-#endif /* !__APPLE__ */
+#endif /* !DPI_HAVE_KQUEUE */
 
 int dpi_loop_run(dpi_loop_t *loop) {
     if (loop == NULL) {
@@ -758,7 +765,7 @@ int dpi_loop_run(dpi_loop_t *loop) {
             break;
         }
 
-#ifdef __APPLE__
+#if defined(DPI_HAVE_KQUEUE)
         {
             struct kevent evs[64];
             struct timespec ts;
@@ -1051,8 +1058,8 @@ static void clamp_config(dpi_config_t *c) {
         c->tcp_split_count = 3;
     } else if (c->tcp_split_count < 2) {
         c->tcp_split_count = 2;
-    } else if (c->tcp_split_count > DPI_MAX_DESYNC_CHUNKS) {
-        c->tcp_split_count = DPI_MAX_DESYNC_CHUNKS;
+    } else if (c->tcp_split_count > DPI_MAX_TCP_SPLIT) {
+        c->tcp_split_count = DPI_MAX_TCP_SPLIT;
     }
 
     if (c->tls_record_count == 0) {

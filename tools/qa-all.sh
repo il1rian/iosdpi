@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Full local QA gate: contracts, LF, ASan/UBSan suite, Python mocks, iOS statics.
-# Run from anywhere:  wsl.exe -e bash ./tools/qa-all.sh
+# Run from anywhere:  bash tools/qa-all.sh
 set -u
 cd "$(dirname "$0")/.." || exit 2
 

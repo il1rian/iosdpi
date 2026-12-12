@@ -211,6 +211,9 @@ expectShareableError("negative chunk delay rejected") {
 expectShareableError("TCP split count out of range rejected") {
     try makeConfig(tcpSplitCount: 99).validated(customDNSValidator: stubValidator)
 }
+expectShareableError("TCP split count above core cap rejected") {
+    try makeConfig(tcpSplitCount: 9).validated(customDNSValidator: stubValidator)
+}
 expectShareableError("split offset out of range rejected") {
     try makeConfig(splitOffset: 2049).validated(customDNSValidator: stubValidator)
 }

@@ -245,7 +245,7 @@ struct ShareableConfig: Codable, Equatable, Sendable {
         try requireRange(ttl, 1...6, "TTL")
         try requireRange(ttlDelayMs, 1...20, "TTL delay")
         try requireRange(chunkDelayMs, 0...10, "Chunk delay")
-        try requireRange(tcpSplitCount, 2...12, "TCP split count")
+        try requireRange(tcpSplitCount, 2...8, "TCP split count")
         try requireRange(tlsRecordCount, 2...4, "TLS record count")
         try requireRange(splitOffset, 0...2048, "Split offset")
         try requireRange(initialWaitMs, 10...1000, "Initial wait")

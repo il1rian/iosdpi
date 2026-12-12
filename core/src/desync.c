@@ -69,8 +69,8 @@ static unsigned slice_lengths(size_t total, size_t split, unsigned n,
     if (n < 2) {
         n = 2;
     }
-    if (n > 8) {
-        n = 8;
+    if (n > DPI_MAX_TCP_SPLIT) {
+        n = DPI_MAX_TCP_SPLIT;
     }
     if ((size_t)n > total) {
         n = (unsigned)total;
@@ -634,8 +634,8 @@ int dpi_desync_build_plan(const dpi_config_t *cfg, const uint8_t *data,
             if (want < 2) {
                 want = 2;
             }
-            if (want > 8) {
-                want = 8;
+            if (want > DPI_MAX_TCP_SPLIT) {
+                want = DPI_MAX_TCP_SPLIT;
             }
             if ((size_t)want > stage_len) {
                 want = (unsigned)stage_len;
@@ -695,8 +695,8 @@ int dpi_desync_build_plan(const dpi_config_t *cfg, const uint8_t *data,
         if (want < 2) {
             want = 2;
         }
-        if (want > 8) {
-            want = 8;
+        if (want > DPI_MAX_TCP_SPLIT) {
+            want = DPI_MAX_TCP_SPLIT;
         }
         if ((size_t)want > stage_len) {
             want = (unsigned)stage_len;

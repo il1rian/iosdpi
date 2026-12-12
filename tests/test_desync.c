@@ -424,6 +424,19 @@ static void test_build_plan(void) {
         dpi_desync_plan_free(&plan);
     }
 
+    /* TCP split count is capped at DPI_MAX_TCP_SPLIT by the slicer. */
+    {
+        dpi_desync_plan_t plan;
+        cfg.flags = DPI_STRAT_TCP_SPLIT;
+        cfg.split_offset = 0;
+        cfg.tcp_split_count = 12;
+        T_CHECK_EQ(dpi_desync_build_plan(&cfg, g_ch, ch_len, &tls, &plan), 0);
+        T_CHECK_EQ(plan.nseg, DPI_MAX_TCP_SPLIT);
+        check_segments(&plan);
+        dpi_desync_plan_free(&plan);
+        cfg.tcp_split_count = 3;
+    }
+
     /* TTL only: decoy [0,40), then the tail. */
     {
         dpi_desync_plan_t plan;

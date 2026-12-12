@@ -159,6 +159,7 @@ final class BackgroundKeepAlive: ObservableObject {
 
     private func cleanup() {
         started = false
+        isActive = false
         player.stop()
         engine.stop()
         if sessionActive {

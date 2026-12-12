@@ -2,8 +2,8 @@
  * implemented in their own translation units and must match test_util.h. */
 #include "test_util.h"
 
-int g_checks = 0;
-int g_failures = 0;
+_Atomic int g_checks = 0;
+_Atomic int g_failures = 0;
 
 typedef int (*suite_fn)(void);
 

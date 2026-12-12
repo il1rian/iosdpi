@@ -1226,6 +1226,7 @@ dpicore_t *dpicore_create(const dpi_config_t *cfg, dpi_log_fn log_fn,
     core->log_user = log_user;
     pthread_mutex_init(&core->stats_lock, NULL);
     pthread_mutex_init(&core->callback_lock, NULL);
+    pthread_mutex_init(&core->cfg_lock, NULL);
     atomic_init(&core->running, 0);
     atomic_init(&core->stop_requested, 0);
     core->started_once = 0;
@@ -1375,8 +1376,10 @@ struct cfg_update {
 static void apply_cfg_update(void *user) {
     struct cfg_update *u = (struct cfg_update *)user;
 
+    pthread_mutex_lock(&u->core->cfg_lock);
     u->core->cfg = u->cfg;
     atomic_store(&u->core->verbose, u->cfg.verbose ? 1 : 0);
+    pthread_mutex_unlock(&u->core->cfg_lock);
 }
 
 int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
@@ -1390,7 +1393,10 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     copy = *cfg;
     clamp_config(&copy);
 
-    /* Listener identity is immutable while running. */
+    /* Listener identity is immutable while running. Snapshot it under
+     * cfg_lock: the loop thread replaces the whole struct in
+     * apply_cfg_update, and an unsynchronized read here raced that write. */
+    pthread_mutex_lock(&core->cfg_lock);
     copy_cstr(copy.bind_addr, sizeof(copy.bind_addr), core->cfg.bind_addr);
     copy.http_port = core->cfg.http_port;
     copy.socks_port = core->cfg.socks_port;
@@ -1398,11 +1404,14 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     copy.enable_http = core->cfg.enable_http;
     copy.enable_socks = core->cfg.enable_socks;
     copy.enable_pac = core->cfg.enable_pac;
+    pthread_mutex_unlock(&core->cfg_lock);
 
     if (core->loop == NULL || !atomic_load(&core->running) ||
         pthread_equal(pthread_self(), core->thread)) {
+        pthread_mutex_lock(&core->cfg_lock);
         core->cfg = copy;
         atomic_store(&core->verbose, copy.verbose ? 1 : 0);
+        pthread_mutex_unlock(&core->cfg_lock);
         pthread_mutex_lock(&core->callback_lock);
         if (core->dns != NULL) {
             (void)dpi_dns_update(core->dns, copy.dns_server,
@@ -1447,6 +1456,7 @@ void dpicore_destroy(dpicore_t *core) {
     }
     (void)dpicore_stop(core);
     pthread_mutex_destroy(&core->callback_lock);
+    pthread_mutex_destroy(&core->cfg_lock);
     pthread_mutex_destroy(&core->stats_lock);
     free(core);
 }
@@ -1476,15 +1486,33 @@ void dpicore_flush_dns_cache(dpicore_t *core) {
 }
 
 uint16_t dpicore_http_port(const dpicore_t *core) {
-    return core != NULL ? core->cfg.http_port : 0;
+    uint16_t port = 0;
+    if (core != NULL) {
+        pthread_mutex_lock((pthread_mutex_t *)&core->cfg_lock);
+        port = core->cfg.http_port;
+        pthread_mutex_unlock((pthread_mutex_t *)&core->cfg_lock);
+    }
+    return port;
 }
 
 uint16_t dpicore_socks_port(const dpicore_t *core) {
-    return core != NULL ? core->cfg.socks_port : 0;
+    uint16_t port = 0;
+    if (core != NULL) {
+        pthread_mutex_lock((pthread_mutex_t *)&core->cfg_lock);
+        port = core->cfg.socks_port;
+        pthread_mutex_unlock((pthread_mutex_t *)&core->cfg_lock);
+    }
+    return port;
 }
 
 uint16_t dpicore_pac_port(const dpicore_t *core) {
-    return core != NULL ? core->cfg.pac_port : 0;
+    uint16_t port = 0;
+    if (core != NULL) {
+        pthread_mutex_lock((pthread_mutex_t *)&core->cfg_lock);
+        port = core->cfg.pac_port;
+        pthread_mutex_unlock((pthread_mutex_t *)&core->cfg_lock);
+    }
+    return port;
 }
 
 /* ================================================================== */

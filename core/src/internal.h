@@ -51,6 +51,7 @@ struct dpicore {
     dpi_stats_t stats;
     pthread_mutex_t stats_lock;
     pthread_mutex_t callback_lock; /* protects DoH callback + DNS handle */
+    pthread_mutex_t cfg_lock;      /* serializes cfg assignment vs identity reads in update_config/getters */
 
     struct dpi_loop *loop;
     struct dpi_dns *dns;

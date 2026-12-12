@@ -1,8 +1,12 @@
+<div align="center">
+
 ![iosdpi](iosdpi_banner.svg)
 
-## Другие языковые версии
+**iOS-прокси для обхода DPI**
 
-[English](README.en.md) · **Русский** · [简体中文](README.zh-Hans.md) · [Türkçe](README.tr.md)
+**Другие языковые версии:** [English](README.en.md) · **Русский** · [简体中文](README.zh-Hans.md) · [Türkçe](README.tr.md)
+
+</div>
 
 Прокси для обхода DPI (глубокой инспекции пакетов) через loopback — для
 iPhone/iPad. Приложение запускает на вашем устройстве небольшой локальный

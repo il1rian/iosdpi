@@ -4,6 +4,8 @@
 
 **iOS DPI-circumvention proxy**
 
+![iOS 16+](https://img.shields.io/badge/iOS-16%2B-0080FF.svg) ![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138.svg) ![C11](https://img.shields.io/badge/C11-555555.svg) [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-0047B3.svg)](LICENSE)
+
 **Other language versions:** **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-Hans.md) · [Türkçe](docs/README.tr.md)
 
 </div>

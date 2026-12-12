@@ -110,9 +110,9 @@ Direct/bypass fallback rules, precisely:
 - `dpi_loop_mod(fd, 0)` disables an fd without unregistering (STAGED state
   uses this to pause both sides). Loop timeout = next timer deadline
   (capped at 3600000 ms; -1/infinite when no timers). `close()` retries on
-  `EINTR`; `SIGPIPE` is set to `SIG_IGN` once per handle at start, listeners/
-  accepted sockets also get `SO_NOSIGPIPE` where available, sends use
-  `MSG_NOSIGNAL` where available.
+  `EINTR`. The engine does not mutate process-wide `SIGPIPE` handling;
+  listeners/accepted/upstream sockets use `SO_NOSIGPIPE` where available and
+  send paths use `MSG_NOSIGNAL` where available.
 
 ### Sockets and listeners (`util.c`, `engine.c`)
 
@@ -123,9 +123,9 @@ Direct/bypass fallback rules, precisely:
   PAC 32. Port 0 auto-assigns; the real port is written back into
   `core->cfg.*_port` from `getsockname`.
 - Accepted fds and tunnel fds get `O_NONBLOCK` + `FD_CLOEXEC` +
-  `SO_NOSIGPIPE` + `TCP_NODELAY`; tunnel client **and** upstream fds also get
-  best-effort `TCP_MAXSEG=1200` (`dpi_set_maxseg`; no-op where `TCP_MAXSEG`
-  is undefined — notably not guaranteed on Darwin).
+  `SO_NOSIGPIPE` + `TCP_NODELAY`. Only outbound sockets with an active
+  segmentation/TTL strategy request best-effort `TCP_MAXSEG=1200`; the
+  kernel may ignore or clamp it.
 
 ### HTTP proxy (`http_proxy.c`)
 
@@ -139,17 +139,19 @@ Direct/bypass fallback rules, precisely:
 - Listener behavior: `CONNECT` → replies
   `HTTP/1.1 200 Connection Established\r\nProxy-Agent: iosdpi\r\n\r\n`, then
   tunnels with post-header bytes as `prebuf`. Absolute-URI → rewrites to
-  origin-form (`dpi_http_rewrite_request`: forces `HTTP/1.1`, keeps first
-  `Host:`, drops later `Host:` and `Proxy-Connection:` plus their folded
-  continuation lines, synthesizes `Host:` incl. `[v6]:port` bracketing when
-  missing), appends any already-read body bytes, tunnels with
+  origin-form (`dpi_http_rewrite_request`: forces `HTTP/1.1`; for absolute-form
+  requests it discards every client `Host:` field and derives one canonical
+  `Host:` from the request-target authority, including `[v6]:port` bracketing;
+  drops `Proxy-Connection:` and folded continuations), appends any already-read
+  body bytes, tunnels with
   `DPI_TUNNEL_PLAIN_HTTP`, `http_rewritten++` on success.
   **Origin-form requests are rejected with 400 by the listener** even though
   the parser accepts them. `https://` absolute-URIs are rejected (→400);
   HTTPS must use CONNECT. Failures before handoff: 400/500 via
   `dpi_tunnel_http_error` (minimal `Content-Length: 0` response, then close).
-- Handshake timer is one-shot from accept (`io_timeout_ms`, fallback 65535);
-  it is not refreshed by reads.
+- Handshake timer is an absolute one-shot deadline from accept
+  (`io_timeout_ms`, fallback 65535); it is intentionally not extended by
+  progress so drip-feed clients cannot hold a parser connection indefinitely.
 - Post-handshake plain-HTTP rewriting: in `T_RELAY`, when
   `DPI_TUNNEL_PLAIN_HTTP` is set and nothing has been sent yet
   (`sent_c2s==0`), `tunnel_http_rewrite_pending` rewrites each subsequent
@@ -191,7 +193,10 @@ Direct/bypass fallback rules, precisely:
   Parses legacy version, 32-byte random, session-id, cipher suites,
   compression methods, then extensions; finds `server_name` (type `0x0000`,
   name_type 0 only, length 1..255, duplicate extension → `-EPROTO`) and
-  records absolute `sni_offset`, `sni_len`, `sni_mid = off + len/2`.
+  records absolute `sni_offset`, `sni_len`, `sni_mid = off + len/2`, and
+  `record_len` (the exact first-record boundary). The tunnel stages/desyncs
+  only that complete record; bytes coalesced after it remain queued for raw
+  relay and are not re-framed with the ClientHello.
   Handshakes spanning multiple records (`hs_len` > fragment) return
   `-EAGAIN`; the tunnel then falls back to opaque/raw treatment — fragmented
   ClientHellos get **no** SNI-aware splitting. Malformed input likewise
@@ -531,12 +536,13 @@ listeners → DNS workers joined → loop freed; Swift always destroys the
 handle after stop, so a hung join would hang `lifecycleQueue` operations
 (queued, off-main) rather than the UI.
 
-**Shutdown safety.** `dpicore_stop` from the engine thread is request-only
-(no join, no teardown) — a subsequent `destroy` from that thread would have
-the same limitation; the app never does this (lifecycle is off-engine-thread
-by construction). Task/timer callbacks check `state != T_DONE`; tunnels free
-exactly once via the `T_DONE` guard in `tunnel_close`. Listener conn structs
-free exactly once via `fd = -1` + `*_free_conn` after `loop_del`.
+**Shutdown safety.** `dpicore_stop` signals the loop directly (no heap allocation
+that can fail) and joins it before teardown. It first closes listeners, stops
+and joins DNS workers, then closes every core-registered accepted connection
+and tunnel (cancelling timers, unregistering fds, freeing buffers/plans) before
+freeing the loop. Pending queued tasks run their cleanup callbacks even when
+their user callbacks are cancelled by shutdown. `dpicore_stop` from the engine
+thread remains request-only (no join/teardown); the app never does this.
 
 ## Observed Limitations & Technical Debt
 

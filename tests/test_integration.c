@@ -3,8 +3,13 @@
 
 #include "internal.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -30,6 +35,56 @@ static void sleep_ms(int ms) {
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
     (void)nanosleep(&ts, NULL);
+}
+
+static int connect_local_port(uint16_t port) {
+    struct sockaddr_in addr;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (fd < 0) {
+        return -1;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (const struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+static int wait_peer_closed(int fd) {
+    uint64_t deadline = dpi_now_ms() + 1500;
+    char buf[256];
+
+    while (dpi_now_ms() < deadline) {
+        struct pollfd pfd;
+        int rc;
+        ssize_t n;
+
+        pfd.fd = fd;
+        pfd.events = POLLIN | POLLHUP | POLLERR;
+        pfd.revents = 0;
+        rc = poll(&pfd, 1, 20);
+        if (rc < 0 && errno == EINTR) {
+            continue;
+        }
+        if (rc <= 0) {
+            continue;
+        }
+        n = recv(fd, buf, sizeof(buf), 0);
+        if (n == 0) {
+            return 1;
+        }
+        if (n < 0 && errno != EINTR && errno != EAGAIN &&
+            errno != EWOULDBLOCK) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int spawn_child(char *const argv[], pid_t *out) {
@@ -249,6 +304,69 @@ static void cleanup_tmp(const char *dir) {
     (void)rmdir(dir);
 }
 
+static int run_partial_tls_half_close(uint16_t proxy_port,
+                                     uint16_t target_port) {
+    struct sockaddr_in addr;
+    struct timeval timeout;
+    char request[256];
+    char response[512];
+    size_t used = 0;
+    int fd;
+    int n;
+    const uint8_t partial_tls[] = {0x16, 0x03, 0x03};
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(proxy_port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    timeout.tv_sec = 3;
+    timeout.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    if (connect(fd, (const struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+
+    n = snprintf(request, sizeof(request),
+                 "CONNECT 127.0.0.1:%u HTTP/1.1\r\n"
+                 "Host: 127.0.0.1:%u\r\n\r\n",
+                 (unsigned)target_port, (unsigned)target_port);
+    if (n <= 0 || (size_t)n >= sizeof(request) ||
+        send(fd, request, (size_t)n, 0) != n) {
+        close(fd);
+        return -1;
+    }
+
+    while (used + 1 < sizeof(response)) {
+        ssize_t got = recv(fd, response + used, sizeof(response) - used - 1, 0);
+        if (got <= 0) {
+            close(fd);
+            return -1;
+        }
+        used += (size_t)got;
+        response[used] = '\0';
+        if (strstr(response, "\r\n\r\n") != NULL) {
+            break;
+        }
+    }
+    if (strstr(response, "200 Connection Established") == NULL) {
+        close(fd);
+        return -1;
+    }
+    if (send(fd, partial_tls, sizeof(partial_tls), 0) !=
+        (ssize_t)sizeof(partial_tls) || shutdown(fd, SHUT_WR) != 0) {
+        close(fd);
+        return -1;
+    }
+    n = wait_peer_closed(fd) ? 0 : -1;
+    close(fd);
+    return n;
+}
+
 int test_integration_suite(void) {
     const char *script = MOCK_SERVER_PATH;
     char tmpdir[] = "/tmp/dpicoreXXXXXX";
@@ -264,6 +382,11 @@ int test_integration_suite(void) {
     dpicore_t *core = NULL;
     uint16_t http_port;
     uint16_t socks_port;
+    uint16_t pac_port;
+    int active_http = -1;
+    int active_socks = -1;
+    int active_pac = -1;
+    int active_tunnel = -1;
     struct preset_case cases[] = {
         {"none", 0, 1},
         /* tls_rec_split is excluded from integration test because the mock
@@ -337,7 +460,7 @@ int test_integration_suite(void) {
     base.pac_port = 0;
     base.enable_http = true;
     base.enable_socks = true;
-    base.enable_pac = false;
+    base.enable_pac = true;
     base.verbose = false;
 
     core = dpicore_create(&base, NULL, NULL);
@@ -361,8 +484,10 @@ int test_integration_suite(void) {
 
     http_port = dpicore_http_port(core);
     socks_port = dpicore_socks_port(core);
+    pac_port = dpicore_pac_port(core);
     T_CHECK(http_port != 0);
     T_CHECK(socks_port != 0);
+    T_CHECK(pac_port != 0);
 
     /* All presets through both proxy modes. */
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -403,6 +528,7 @@ int test_integration_suite(void) {
     apply_preset_config(core, &base, &cases[0]);
     T_CHECK_EQ(run_abrupt(script, http_port, server_port), 0);
     T_CHECK_EQ(run_tls_client(script, http_port, server_port, "http", 1), 0);
+    T_CHECK_EQ(run_partial_tls_half_close(http_port, server_port), 0);
 
     {
         dpi_stats_t st;
@@ -415,9 +541,52 @@ int test_integration_suite(void) {
                     (unsigned long long)st.connections_total);
     }
 
+    /* Leave protocol connections and a connected tunnel active while
+     * stopping. Core teardown must close every accepted descriptor and
+     * release its connection/tunnel state before freeing the event loop. */
+    active_http = connect_local_port(http_port);
+    active_socks = connect_local_port(socks_port);
+    active_pac = connect_local_port(pac_port);
+    active_tunnel = connect_local_port(http_port);
+    T_CHECK(active_http >= 0);
+    T_CHECK(active_socks >= 0);
+    T_CHECK(active_pac >= 0);
+    T_CHECK(active_tunnel >= 0);
+    if (active_http >= 0) {
+        static const char partial[] =
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n";
+        (void)send(active_http, partial, sizeof(partial) - 1, 0);
+    }
+    if (active_socks >= 0) {
+        const uint8_t partial[] = {0x05, 0x01};
+        (void)send(active_socks, partial, sizeof(partial), 0);
+    }
+    if (active_pac >= 0) {
+        static const char partial[] = "GET /proxy.pac HTTP/1.1\r\n";
+        (void)send(active_pac, partial, sizeof(partial) - 1, 0);
+    }
+    if (active_tunnel >= 0) {
+        char connect_req[256];
+        int n = snprintf(connect_req, sizeof(connect_req),
+                         "CONNECT 127.0.0.1:%u HTTP/1.1\r\n"
+                         "Host: 127.0.0.1:%u\r\n\r\n",
+                         (unsigned)server_port, (unsigned)server_port);
+        if (n > 0 && (size_t)n < sizeof(connect_req)) {
+            (void)send(active_tunnel, connect_req, (size_t)n, 0);
+        }
+    }
+    sleep_ms(100);
     if (started) {
         (void)dpicore_stop(core);
     }
+    if (active_http >= 0) T_CHECK(wait_peer_closed(active_http));
+    if (active_socks >= 0) T_CHECK(wait_peer_closed(active_socks));
+    if (active_pac >= 0) T_CHECK(wait_peer_closed(active_pac));
+    if (active_tunnel >= 0) T_CHECK(wait_peer_closed(active_tunnel));
+    if (active_http >= 0) close(active_http);
+    if (active_socks >= 0) close(active_socks);
+    if (active_pac >= 0) close(active_pac);
+    if (active_tunnel >= 0) close(active_tunnel);
     dpicore_destroy(core);
 
     (void)kill(server_pid, SIGTERM);

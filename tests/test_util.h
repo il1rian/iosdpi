@@ -2,28 +2,30 @@
 #ifndef TEST_UTIL_H
 #define TEST_UTIL_H
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern int g_checks;
-extern int g_failures;
+/* Atomic: some checks run on loop/DNS threads (e.g. posted tasks). */
+extern _Atomic int g_checks;
+extern _Atomic int g_failures;
 
 #define T_CHECK(cond)                                                          \
     do {                                                                       \
-        g_checks++;                                                            \
+        atomic_fetch_add_explicit(&g_checks, 1, memory_order_relaxed);                                                            \
         if (!(cond)) {                                                         \
-            g_failures++;                                                      \
+            atomic_fetch_add_explicit(&g_failures, 1, memory_order_relaxed);                                                      \
             fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
         }                                                                      \
     } while (0)
 
 #define T_CHECK_MSG(cond, ...)                                                 \
     do {                                                                       \
-        g_checks++;                                                            \
+        atomic_fetch_add_explicit(&g_checks, 1, memory_order_relaxed);                                                            \
         if (!(cond)) {                                                         \
-            g_failures++;                                                      \
+            atomic_fetch_add_explicit(&g_failures, 1, memory_order_relaxed);                                                      \
             fprintf(stderr, "  FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond);  \
             fprintf(stderr, __VA_ARGS__);                                      \
             fputc('\n', stderr);                                               \
@@ -34,9 +36,9 @@ extern int g_failures;
     do {                                                                       \
         long long _a = (long long)(a);                                         \
         long long _b = (long long)(b);                                         \
-        g_checks++;                                                            \
+        atomic_fetch_add_explicit(&g_checks, 1, memory_order_relaxed);                                                            \
         if (_a != _b) {                                                        \
-            g_failures++;                                                      \
+            atomic_fetch_add_explicit(&g_failures, 1, memory_order_relaxed);                                                      \
             fprintf(stderr, "  FAIL %s:%d: %s == %s (%lld vs %lld)\n",         \
                     __FILE__, __LINE__, #a, #b, _a, _b);                       \
         }                                                                      \
@@ -44,9 +46,9 @@ extern int g_failures;
 
 #define T_CHECK_MEM_EQ(a, b, n)                                                \
     do {                                                                       \
-        g_checks++;                                                            \
+        atomic_fetch_add_explicit(&g_checks, 1, memory_order_relaxed);                                                            \
         if (memcmp((a), (b), (n)) != 0) {                                      \
-            g_failures++;                                                      \
+            atomic_fetch_add_explicit(&g_failures, 1, memory_order_relaxed);                                                      \
             fprintf(stderr, "  FAIL %s:%d: memcmp(%s, %s, %s)\n", __FILE__,    \
                     __LINE__, #a, #b, #n);                                     \
         }                                                                      \

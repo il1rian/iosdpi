@@ -2,10 +2,10 @@
  * dns.c - asynchronous resolver: literal fast path, TTL cache, worker pool,
  * RFC 1035 UDP client and optional DoH hook.
  *
- * Threading: dpi_dns_resolve() may be called from the loop thread.  All
- * callbacks are delivered through dpi_loop_post(), so they run on the loop
- * thread exactly once.  Workers block on their own queue; the cache has a
- * separate mutex from the queue.
+ * Threading: dpi_dns_resolve() may be called from the loop thread. Accepted
+ * worker completions are posted as allocation-free loop tasks; loop shutdown
+ * discards queued callbacks but runs their cleanup hooks. Workers block on
+ * their own queue; the cache uses a lock order of resolver lock then cache lock.
  */
 #define _GNU_SOURCE 1
 #include "internal.h"
@@ -41,6 +41,10 @@ typedef struct dns_job {
     uint16_t port;
     dpi_resolve_cb cb;
     void *user;
+    dpi_loop_task_t completion_task;
+    int result_err;
+    struct sockaddr_storage result_addr;
+    socklen_t result_len;
 } dns_job_t;
 
 typedef struct dns_completion {
@@ -776,6 +780,8 @@ static bool cache_get(dpi_dns_t *dns, const char *host,
     dns_cache_entry_t **pp;
     bool hit = false;
 
+    /* Serialize cache reads with resolver changes and cache flushes. */
+    pthread_mutex_lock(&dns->lock);
     pthread_mutex_lock(&dns->cache_lock);
     pp = &dns->cache[h];
     while (*pp) {
@@ -796,6 +802,7 @@ static bool cache_get(dpi_dns_t *dns, const char *host,
         pp = &e->next;
     }
     pthread_mutex_unlock(&dns->cache_lock);
+    pthread_mutex_unlock(&dns->lock);
     return hit;
 }
 
@@ -829,18 +836,24 @@ static void cache_put(dpi_dns_t *dns, const char *host,
         return;
     }
 
-    pthread_mutex_lock(&dns->cache_lock);
+    /* Resolver configuration and generation are snapshotted under lock.
+     * Hold the same lock through insertion so an update cannot interleave
+     * between generation validation and cache publication. Lock order is
+     * always dns->lock followed by cache_lock. */
+    pthread_mutex_lock(&dns->lock);
     if (dns->cache_gen != expected_gen) {
-        pthread_mutex_unlock(&dns->cache_lock);
+        pthread_mutex_unlock(&dns->lock);
         free(copy);
         return;
     }
+    pthread_mutex_lock(&dns->cache_lock);
     for (e = dns->cache[h]; e; e = e->next) {
         if (host_equal(e->host, host)) {
             e->addr = *ss;
             e->addrlen = slen;
             e->expires_ms = now + ttl_ms;
             pthread_mutex_unlock(&dns->cache_lock);
+            pthread_mutex_unlock(&dns->lock);
             free(copy);
             return;
         }
@@ -850,12 +863,14 @@ static void cache_put(dpi_dns_t *dns, const char *host,
     }
     if (dns->cache_count >= DNS_CACHE_MAX) {
         pthread_mutex_unlock(&dns->cache_lock);
+        pthread_mutex_unlock(&dns->lock);
         free(copy);
         return;
     }
     e = (dns_cache_entry_t *)calloc(1, sizeof(*e));
     if (!e) {
         pthread_mutex_unlock(&dns->cache_lock);
+        pthread_mutex_unlock(&dns->lock);
         free(copy);
         return;
     }
@@ -867,14 +882,12 @@ static void cache_put(dpi_dns_t *dns, const char *host,
     dns->cache[h] = e;
     dns->cache_count++;
     pthread_mutex_unlock(&dns->cache_lock);
+    pthread_mutex_unlock(&dns->lock);
 }
 
-void dpi_dns_flush_cache(dpi_dns_t *dns) {
+static void cache_clear_with_dns_lock(dpi_dns_t *dns) {
     size_t b;
 
-    if (!dns) {
-        return;
-    }
     pthread_mutex_lock(&dns->cache_lock);
     for (b = 0; b < DNS_CACHE_BUCKETS; b++) {
         dns_cache_entry_t *e = dns->cache[b];
@@ -891,6 +904,15 @@ void dpi_dns_flush_cache(dpi_dns_t *dns) {
     pthread_mutex_unlock(&dns->cache_lock);
 }
 
+void dpi_dns_flush_cache(dpi_dns_t *dns) {
+    if (dns == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&dns->lock);
+    cache_clear_with_dns_lock(dns);
+    pthread_mutex_unlock(&dns->lock);
+}
+
 /* ------------------------------------------------------------------ */
 /* Loop completion                                                    */
 /* ------------------------------------------------------------------ */
@@ -898,7 +920,43 @@ void dpi_dns_flush_cache(dpi_dns_t *dns) {
 static void completion_run(void *p) {
     dns_completion_t *c = (dns_completion_t *)p;
     c->cb(c->user, c->err, c->err == 0 ? &c->addr : NULL, c->addrlen);
-    free(c);
+}
+
+static void completion_free(void *p) {
+    free(p);
+}
+
+static void dns_job_free(void *p) {
+    dns_job_t *job = (dns_job_t *)p;
+    if (job != NULL) {
+        free(job->host);
+        free(job);
+    }
+}
+
+static void dns_job_completion_run(void *p) {
+    dns_job_t *job = (dns_job_t *)p;
+    job->cb(job->user, job->result_err,
+            job->result_err == 0 ? &job->result_addr : NULL,
+            job->result_len);
+}
+
+static int post_job_result(dpi_dns_t *dns, dns_job_t *job, int err,
+                           const struct sockaddr_storage *ss, socklen_t slen) {
+    job->result_err = err;
+    job->result_len = 0;
+    if (err == 0) {
+        if (ss == NULL || slen == 0 || slen > sizeof(job->result_addr)) {
+            job->result_err = -EINVAL;
+        } else {
+            memcpy(&job->result_addr, ss, slen);
+            job->result_len = slen;
+        }
+    }
+    job->completion_task.cb = dns_job_completion_run;
+    job->completion_task.user = job;
+    job->completion_task.cleanup = dns_job_free;
+    return dpi_loop_post_task(dns->loop, &job->completion_task);
 }
 
 static int post_result(dpi_dns_t *dns, dpi_resolve_cb cb, void *user, int err,
@@ -919,7 +977,8 @@ static int post_result(dpi_dns_t *dns, dpi_resolve_cb cb, void *user, int err,
             c->addrlen = slen;
         }
     }
-    if (dpi_loop_post(dns->loop, completion_run, c) != 0) {
+    if (dpi_loop_post_cleanup(dns->loop, completion_run, c,
+                               completion_free) != 0) {
         free(c);
         return -ECANCELED;
     }
@@ -1168,6 +1227,7 @@ static void run_job(dpi_dns_t *dns, dns_job_t *job) {
 
     memset(&snap, 0, sizeof(snap));
     pthread_mutex_lock(&dns->lock);
+    gen = dns->cache_gen;
     snap.has_server = dns->has_server;
     snap.is_doh_url = dns->is_doh_url;
     memcpy(snap.server_str, dns->server_str, sizeof(snap.server_str));
@@ -1178,19 +1238,19 @@ static void run_job(dpi_dns_t *dns, dns_job_t *job) {
     snap.cache_ttl_sec = dns->cache_ttl_sec;
     pthread_mutex_unlock(&dns->lock);
 
-    pthread_mutex_lock(&dns->cache_lock);
-    gen = dns->cache_gen;
-    pthread_mutex_unlock(&dns->cache_lock);
-
     memset(&ss, 0, sizeof(ss));
     if (resolve_host(&snap, dns->core, job->host, &ss, &slen, &ttl) != 0) {
         DPI_STAT_INC(dns->core, dns_failures);
-        (void)post_result(dns, job->cb, job->user, -EHOSTUNREACH, NULL, 0);
+        if (post_job_result(dns, job, -EHOSTUNREACH, NULL, 0) != 0) {
+            dns_job_free(job);
+        }
         return;
     }
     set_port(&ss, job->port);
     cache_put(dns, job->host, &ss, slen, ttl, snap.cache_ttl_sec, gen);
-    (void)post_result(dns, job->cb, job->user, 0, &ss, slen);
+    if (post_job_result(dns, job, 0, &ss, slen) != 0) {
+        dns_job_free(job);
+    }
 }
 
 static void *worker_main(void *arg) {
@@ -1216,8 +1276,6 @@ static void *worker_main(void *arg) {
         pthread_mutex_unlock(&dns->lock);
 
         run_job(dns, job);
-        free(job->host);
-        free(job);
     }
     return NULL;
 }
@@ -1337,11 +1395,10 @@ int dpi_dns_update(dpi_dns_t *dns, const char *server, uint16_t cache_ttl_sec) {
     }
     pthread_mutex_lock(&dns->lock);
     apply_server_locked(dns, server, cache_ttl_sec, &changed);
-    pthread_mutex_unlock(&dns->lock);
-
     if (changed) {
-        dpi_dns_flush_cache(dns);
+        cache_clear_with_dns_lock(dns);
     }
+    pthread_mutex_unlock(&dns->lock);
     return 0;
 }
 
@@ -1393,22 +1450,16 @@ void dpi_dns_destroy(dpi_dns_t *dns) {
 }
 
 void dpi_dns_set_doh(dpi_dns_t *dns, dpi_doh_fn fn, void *user) {
-    bool changed = false;
-
-    if (!dns) {
+    if (dns == NULL) {
         return;
     }
     pthread_mutex_lock(&dns->lock);
     if (dns->doh_fn != fn || dns->doh_user != user) {
         dns->doh_fn = fn;
         dns->doh_user = user;
-        changed = true;
+        cache_clear_with_dns_lock(dns);
     }
     pthread_mutex_unlock(&dns->lock);
-
-    if (changed) {
-        dpi_dns_flush_cache(dns);
-    }
 }
 
 int dpi_dns_resolve(dpi_dns_t *dns, const char *host, uint16_t port,

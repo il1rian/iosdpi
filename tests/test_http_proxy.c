@@ -169,17 +169,18 @@ static void test_rewrite(void) {
     T_CHECK(strstr(text, "Host: example.com\r\n") != NULL);
     free(out);
 
-    /* Duplicate Host headers collapse to one. */
+    /* Absolute-form authority overrides conflicting/duplicate Host fields. */
     s = "GET http://example.com:81/ HTTP/1.1\r\n"
-        "Host: first\r\nHost: second\r\n\r\n";
+        "Host: attacker.invalid\r\nHost: second.invalid\r\n\r\n";
     T_CHECK_EQ(parse_str(s, &req), 1);
     T_CHECK_EQ(dpi_http_rewrite_request((const uint8_t *)s, strlen(s), &req,
                                         &out, &out_len),
                0);
     text = (char *)out;
     T_CHECK_EQ(count_occurrences(text, "Host:"), 1);
-    T_CHECK(strstr(text, "Host: first\r\n") != NULL);
-    T_CHECK(strstr(text, "Host: second") == NULL);
+    T_CHECK(strstr(text, "Host: example.com:81\r\n") != NULL);
+    T_CHECK(strstr(text, "attacker.invalid") == NULL);
+    T_CHECK(strstr(text, "second.invalid") == NULL);
     free(out);
 
     /* Case-insensitive Proxy-Connection drop. */

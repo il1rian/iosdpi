@@ -398,7 +398,12 @@ int dpi_http_rewrite_request(const uint8_t *buf, size_t len,
                    ci_equal(buf + pos, "proxy-connection", 16)) {
             drop_cont = 1;
         } else if (colon - pos == 4 && ci_equal(buf + pos, "host", 4)) {
-            if (host_seen) {
+            if (req->absolute_uri) {
+                /* Absolute-form authority is authoritative. Drop every
+                 * client Host field and its obsolete folded continuations. */
+                host_seen = 1;
+                drop_cont = 1;
+            } else if (host_seen) {
                 drop_cont = 1;
             } else {
                 host_seen = 1;
@@ -418,7 +423,7 @@ int dpi_http_rewrite_request(const uint8_t *buf, size_t len,
         pos = le + 2;
     }
 
-    if (!host_seen) {
+    if (!host_seen || req->absolute_uri) {
         char hostport[DPI_MAX_HOST_LEN + 32];
         int n;
 
@@ -460,6 +465,7 @@ done:
 
 struct http_conn {
     struct dpicore *core;
+    dpi_active_t registry;
     int fd;
     dpi_buf_t in;
     dpi_buf_t out;
@@ -477,6 +483,7 @@ static void http_free_conn(struct http_conn *c) {
     if (c == NULL) {
         return;
     }
+    dpi_core_untrack_active(c->core, &c->registry);
     if (c->timer != NULL) {
         dpi_timer_cancel(c->timer);
         c->timer = NULL;
@@ -499,6 +506,10 @@ static void http_close_conn(struct http_conn *c) {
         c->fd = -1;
     }
     http_free_conn(c);
+}
+
+static void http_force_close(void *object) {
+    http_close_conn((struct http_conn *)object);
 }
 
 static void http_timer_cb(void *user) {
@@ -768,6 +779,7 @@ static void http_on_accept(struct dpicore *core, int fd, void *user) {
     }
     c->core = core;
     c->fd = fd;
+    dpi_core_track_active(core, &c->registry, c, http_force_close);
     dpi_buf_init(&c->in);
     dpi_buf_init(&c->out);
 
@@ -779,6 +791,9 @@ static void http_on_accept(struct dpicore *core, int fd, void *user) {
     timeout = core->cfg.io_timeout_ms != 0 ? core->cfg.io_timeout_ms
                                            : HTTP_IO_TIMEOUT;
     c->timer = dpi_timer_add(core->loop, timeout, http_timer_cb, c);
+    if (c->timer == NULL) {
+        http_close_conn(c);
+    }
 }
 
 int dpi_http_proxy_start(struct dpicore *core) {

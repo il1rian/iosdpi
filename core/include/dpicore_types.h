@@ -166,7 +166,7 @@ typedef struct dpi_config {
     bool oob_inject;           /* default false                             */
     uint16_t initial_wait_ms;  /* max wait for initial payload, default 120 */
     uint16_t initial_buf_max;  /* cap, clamped to DPI_MAX_INITIAL_BUF       */
-    uint16_t io_timeout_ms;    /* idle connection timeout, default 120000   */
+    uint16_t io_timeout_ms;    /* idle connection timeout, default/max 65535 ms */
     bool verbose;
 
     /* --- DNS ------------------------------------------------------- */

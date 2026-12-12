@@ -48,6 +48,7 @@ ios/project.yml                XcodeGen: target+scheme iosdpi, com.iosdpi.app, i
 ios/Info.plist                 Standalone plist; UIBackgroundModes=[audio]; ATS local-only
 ios/Bridging/iosdpi-Bridging-Header.h   One line: #import "dpicore.h" (no modulemap)
 ios/App/iosdpiApp.swift        @main; owns AppModel; forwards scenePhase
+ios/App/Localizable.xcstrings  String catalog (en source; ru/zh-Hans/tr translations, plural variations for counted strings)
 ios/App/AppModel.swift         @MainActor state: persistence, presets, live config, polling, tester
 ios/App/CoreBridge.swift       Only C facade: lifecycle queue, log trampoline/ring, DoH trampoline, string helpers
 ios/App/DNSSettings.swift      DNSProvider presets, validation (via C classifier), DoHResolver (proxy-bypassed URLSession)

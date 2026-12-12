@@ -166,10 +166,10 @@ struct ContentView: View {
     private var uptimeText: String {
         let seconds = model.uptimeSeconds
         guard seconds > 0 else { return "" }
-        if seconds < 60 { return "· \(seconds)s" }
+        if seconds < 60 { return String(localized: "· \(seconds)s") }
         let minutes = seconds / 60
-        if minutes < 60 { return "· \(minutes)m \(seconds % 60)s" }
-        return "· \(minutes / 60)h \(minutes % 60)m"
+        if minutes < 60 { return String(localized: "· \(minutes)m \(seconds % 60)s") }
+        return String(localized: "· \(minutes / 60)h \(minutes % 60)m")
     }
 
     // MARK: - Ports
@@ -177,13 +177,13 @@ struct ContentView: View {
     private var portsSection: some View {
         Section {
             CopyableValueRow(
-                title: "PAC URL",
+                title: String(localized: "PAC URL"),
                 value: model.pacURL,
                 subtitle: "PAC port \(model.pacPort)",
                 copiedTitle: $copiedTitle
             )
-            CopyableValueRow(title: "HTTP proxy", value: "\(model.httpPort)", copiedTitle: $copiedTitle)
-            CopyableValueRow(title: "SOCKS5", value: "\(model.socksPort)", copiedTitle: $copiedTitle)
+            CopyableValueRow(title: String(localized: "HTTP proxy"), value: "\(model.httpPort)", copiedTitle: $copiedTitle)
+            CopyableValueRow(title: String(localized: "SOCKS5"), value: "\(model.socksPort)", copiedTitle: $copiedTitle)
         } header: {
             Text("Ports")
         } footer: {
@@ -195,24 +195,24 @@ struct ContentView: View {
 
     private var primaryStats: [StatItem] {
         [
-            StatItem(title: "Connections", value: "\(model.stats.connections_total)"),
-            StatItem(title: "Active", value: "\(model.stats.connections_active)"),
-            StatItem(title: "Bytes up", value: Self.humanBytes(model.stats.bytes_up)),
-            StatItem(title: "Desync applied", value: "\(model.stats.desync_applied)")
+            StatItem(title: String(localized: "Connections"), value: "\(model.stats.connections_total)"),
+            StatItem(title: String(localized: "Active"), value: "\(model.stats.connections_active)"),
+            StatItem(title: String(localized: "Bytes up"), value: Self.humanBytes(model.stats.bytes_up)),
+            StatItem(title: String(localized: "Desync applied"), value: "\(model.stats.desync_applied)")
         ]
     }
 
     private var secondaryStats: [StatItem] {
         [
-            StatItem(title: "Bytes down", value: Self.humanBytes(model.stats.bytes_down)),
-            StatItem(title: "TLS SNI parsed", value: "\(model.stats.tls_sni_parsed)"),
-            StatItem(title: "Record splits", value: "\(model.stats.tls_rec_split_applied)"),
-            StatItem(title: "TCP splits", value: "\(model.stats.tcp_split_applied)"),
-            StatItem(title: "TTL disorders", value: "\(model.stats.ttl_disorder_applied)"),
-            StatItem(title: "DNS hits / misses", value: "\(model.stats.dns_cache_hits) / \(model.stats.dns_cache_misses)"),
-            StatItem(title: "DNS failures", value: "\(model.stats.dns_failures)"),
-            StatItem(title: "Timeouts", value: "\(model.stats.timeouts)"),
-            StatItem(title: "Failed", value: "\(model.stats.connections_failed)")
+            StatItem(title: String(localized: "Bytes down"), value: Self.humanBytes(model.stats.bytes_down)),
+            StatItem(title: String(localized: "TLS SNI parsed"), value: "\(model.stats.tls_sni_parsed)"),
+            StatItem(title: String(localized: "Record splits"), value: "\(model.stats.tls_rec_split_applied)"),
+            StatItem(title: String(localized: "TCP splits"), value: "\(model.stats.tcp_split_applied)"),
+            StatItem(title: String(localized: "TTL disorders"), value: "\(model.stats.ttl_disorder_applied)"),
+            StatItem(title: String(localized: "DNS hits / misses"), value: "\(model.stats.dns_cache_hits) / \(model.stats.dns_cache_misses)"),
+            StatItem(title: String(localized: "DNS failures"), value: "\(model.stats.dns_failures)"),
+            StatItem(title: String(localized: "Timeouts"), value: "\(model.stats.timeouts)"),
+            StatItem(title: String(localized: "Failed"), value: "\(model.stats.connections_failed)")
         ]
     }
 
@@ -225,7 +225,7 @@ struct ContentView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { showAllStats.toggle() }
             } label: {
                 HStack {
-                    Text(showAllStats ? "Show less" : "Show all stats")
+                    Text(showAllStats ? String(localized: "Show less") : String(localized: "Show all stats"))
                     Spacer()
                     Image(systemName: showAllStats ? "chevron.up" : "chevron.down")
                 }
@@ -465,14 +465,14 @@ struct ContentView: View {
 
     private var diagnosticsText: String {
         var lines = [
-            "iosdpi diagnostics",
-            "Version: \(model.versionText)",
-            "Status: \(model.statusText)",
-            "Preset: \(model.selectedPreset.displayName)",
-            "DNS: \(model.dnsSummaryText)",
-            "Ports: HTTP \(model.httpPort), SOCKS5 \(model.socksPort), PAC \(model.pacPort)",
+            String(localized: "iosdpi diagnostics"),
+            String(localized: "Version: \(model.versionText)"),
+            String(localized: "Status: \(model.statusText)"),
+            String(localized: "Preset: \(model.selectedPreset.displayName)"),
+            String(localized: "DNS: \(model.dnsSummaryText)"),
+            String(localized: "Ports: HTTP \(model.httpPort), SOCKS5 \(model.socksPort), PAC \(model.pacPort)"),
             "",
-            "Stats:"
+            String(localized: "Stats:")
         ]
         for item in primaryStats + secondaryStats {
             lines.append("  \(item.title): \(item.value)")
@@ -482,7 +482,7 @@ struct ContentView: View {
             .suffix(50)
             .joined(separator: "\n")
         if !recentLogs.isEmpty {
-            lines += ["", "Recent log:", recentLogs]
+            lines += ["", String(localized: "Recent log:"), recentLogs]
         }
         return lines.joined(separator: "\n")
     }

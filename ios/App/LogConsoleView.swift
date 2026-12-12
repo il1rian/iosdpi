@@ -34,7 +34,7 @@ struct LogConsoleView: View {
                     }
                 } label: {
                     Label(
-                        copiedAll ? "Copied" : "Copy",
+                        copiedAll ? String(localized: "Copied") : String(localized: "Copy"),
                         systemImage: copiedAll ? "checkmark.circle.fill" : "doc.on.doc"
                     )
                     .font(.caption)

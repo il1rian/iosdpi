@@ -14,13 +14,13 @@ enum ShareableConfigError: Error, Equatable, Sendable {
     var userMessage: String {
         switch self {
         case .emptyInput:
-            return "Paste a share link or JSON config first."
+            return String(localized: "Paste a share link or JSON config first.")
         case .unsupportedVersion(let version):
-            return "This config uses version \(version), but this app supports version \(ShareableConfig.currentVersion). Update iosdpi to import it."
+            return String(localized: "This config uses version \(version), but this app supports version \(ShareableConfig.currentVersion). Update iosdpi to import it.")
         case .malformedShareLink:
-            return "This share link could not be read. Copy the full iosdpi:// link again."
+            return String(localized: "This share link could not be read. Copy the full iosdpi:// link again.")
         case .malformedData:
-            return "This config could not be read. Paste the full JSON exported from iosdpi."
+            return String(localized: "This config could not be read. Paste the full JSON exported from iosdpi.")
         case .invalidField(let message):
             return message
         }

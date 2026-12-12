@@ -65,7 +65,7 @@ final class AppModel: ObservableObject {
 
     @Published var isRunning = false
     @Published var isTransitioning = false
-    @Published var statusText = "Stopped"
+    @Published var statusText = String(localized: "Stopped")
 
     /// Listener ports. Persisted via UserDefaults; validated to 1024–65535 and distinct.
     @Published var httpPort: UInt16 = 8080 {
@@ -131,7 +131,7 @@ final class AppModel: ObservableObject {
     var dnsSummaryText: String {
         if dnsProvider == .custom {
             let trimmed = customDNSServer.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Custom (not set)" : "Custom (\(trimmed))"
+            return trimmed.isEmpty ? String(localized: "Custom (not set)") : String(localized: "Custom (\(trimmed))")
         }
         return dnsProvider.displayName
     }
@@ -214,7 +214,7 @@ final class AppModel: ObservableObject {
         logStore.syncSnapshot(snapshot.entries, generation: snapshot.generation)
 
         configurePreset(.tlsTcpSplit)
-        statusText = "Stopped"
+        statusText = String(localized: "Stopped")
 
         // Propagate every keep-alive state change (including audio-session
         // interruptions handled inside BackgroundKeepAlive) back to the UI
@@ -404,7 +404,7 @@ final class AppModel: ObservableObject {
     func start() {
         guard !isRunning, !isTransitioning else { return }
         isTransitioning = true
-        statusText = "Starting…"
+        statusText = String(localized: "Starting…")
         let config = buildConfig()
 
         Task { @MainActor [weak self] in
@@ -413,7 +413,7 @@ final class AppModel: ObservableObject {
             self.isTransitioning = false
             if rc == 0 {
                 self.isRunning = true
-                self.statusText = "Running"
+                self.statusText = String(localized: "Running")
                 self.refreshPorts()
                 let current = self.buildConfig()
                 if current.flags != config.flags ||
@@ -433,7 +433,7 @@ final class AppModel: ObservableObject {
                 Haptics.notify(.success)
             } else {
                 self.isRunning = false
-                self.statusText = "Start failed: \(Self.errnoText(rc))"
+                self.statusText = String(localized: "Start failed: \(Self.errnoText(rc))")
                 CoreBridge.shared.note("Engine start failed: \(Self.errnoText(rc))")
                 Haptics.notify(.error)
             }
@@ -444,7 +444,7 @@ final class AppModel: ObservableObject {
         guard isRunning, !isTransitioning else { return }
         cancelTesterForStateChange()
         isTransitioning = true
-        statusText = "Stopping…"
+        statusText = String(localized: "Stopping…")
         stopPolling()
 
         Task { @MainActor [weak self] in
@@ -455,11 +455,11 @@ final class AppModel: ObservableObject {
             self.resetStatsIfNeeded()
             self.stopKeepAlive()
             if rc == 0 {
-                self.statusText = "Stopped"
+                self.statusText = String(localized: "Stopped")
                 CoreBridge.shared.note("Engine stopped")
                 Haptics.impact(.light)
             } else {
-                self.statusText = "Stop returned \(Self.errnoText(rc))"
+                self.statusText = String(localized: "Stop returned \(Self.errnoText(rc))")
                 Haptics.notify(.error)
             }
         }
@@ -468,14 +468,14 @@ final class AppModel: ObservableObject {
     /// Stop + start so listener-port and DNS server changes take effect.
     func restartForConfigChange() {
         guard isRunning else {
-            statusText = "Configuration saved"
+            statusText = String(localized: "Configuration saved")
             return
         }
         guard !isTransitioning else { return }
 
         cancelTesterForStateChange()
         isTransitioning = true
-        statusText = "Restarting…"
+        statusText = String(localized: "Restarting…")
         stopPolling()
         let config = buildConfig()
 
@@ -485,7 +485,7 @@ final class AppModel: ObservableObject {
             self.isTransitioning = false
             if rc == 0 {
                 self.isRunning = true
-                self.statusText = "Running"
+                self.statusText = String(localized: "Running")
                 self.refreshPorts()
                 if !self.isSceneBackgrounded {
                     self.startPolling()
@@ -499,7 +499,7 @@ final class AppModel: ObservableObject {
                 self.isRunning = false
                 self.resetStatsIfNeeded()
                 self.stopKeepAlive()
-                self.statusText = "Restart failed: \(Self.errnoText(rc))"
+                self.statusText = String(localized: "Restart failed: \(Self.errnoText(rc))")
                 CoreBridge.shared.note("Engine restart failed: \(Self.errnoText(rc))")
                 Haptics.notify(.error)
             }
@@ -609,7 +609,7 @@ final class AppModel: ObservableObject {
         } catch let error as ShareableConfigError {
             return error.userMessage
         } catch {
-            return "This configuration could not be read. Paste a share link or JSON exported from iosdpi."
+            return String(localized: "This configuration could not be read. Paste a share link or JSON exported from iosdpi.")
         }
 
         ttl = validated.ttl
@@ -767,7 +767,7 @@ final class AppModel: ObservableObject {
     private func pushLiveConfig() {
         let rc = CoreBridge.shared.update(config: buildConfig())
         if rc != 0 {
-            statusText = "Update failed: \(Self.errnoText(rc))"
+            statusText = String(localized: "Update failed: \(Self.errnoText(rc))")
         }
     }
 
@@ -875,18 +875,18 @@ final class AppModel: ObservableObject {
     func addTesterURL(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return "Enter a URL to add."
+            return String(localized: "Enter a URL to add.")
         }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         guard let components = URLComponents(string: candidate),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               let host = components.host, !host.isEmpty else {
-            return "Enter a valid http:// or https:// URL."
+            return String(localized: "Enter a valid http:// or https:// URL.")
         }
         let canonical = components.string ?? candidate
         if testerURLs.contains(where: { $0.caseInsensitiveCompare(canonical) == .orderedSame }) {
-            return "URL is already in the list."
+            return String(localized: "URL is already in the list.")
         }
         testerURLs.append(canonical)
         saveTesterURLsToDefaults()
@@ -913,7 +913,7 @@ final class AppModel: ObservableObject {
 
     func runStrategyTests(urls: [String], presets: [Preset]) {
         guard isRunning, !isTransitioning else {
-            statusText = "Start the engine before running the tester"
+            statusText = String(localized: "Start the engine before running the tester")
             return
         }
         guard !isTesting else { return }
@@ -932,7 +932,7 @@ final class AppModel: ObservableObject {
         testerResults = []
         testerCompletedCount = 0
         testerTotalCount = chosen.count * cleaned.count
-        testerProgress = "Starting…"
+        testerProgress = String(localized: "Starting…")
 
         let tester = StrategyTester(baseConfig: snapshotConfig)
         let proxyPort = httpPort
@@ -947,7 +947,7 @@ final class AppModel: ObservableObject {
                     guard let self, self.activeTestID == testID else { return }
                     self.testerCompletedCount = completed
                     self.testerTotalCount = total
-                    self.testerProgress = "\(completed)/\(total) · \(message)"
+                    self.testerProgress = String(localized: "\(completed)/\(total) · \(message)")
                 },
                 onResult: { [weak self] result in
                     guard let self, self.activeTestID == testID else { return }
@@ -967,11 +967,11 @@ final class AppModel: ObservableObject {
             self.testerResults = results
 
             if Task.isCancelled {
-                self.testerProgress = "Stopped (\(results.count)/\(self.testerTotalCount) completed)"
+                self.testerProgress = String(localized: "Stopped (\(results.count)/\(self.testerTotalCount) completed)")
             } else {
                 let passed = results.filter(\.passed).count
                 self.testerCompletedCount = self.testerTotalCount
-                self.testerProgress = "Finished: \(passed)/\(results.count) passed"
+                self.testerProgress = String(localized: "Finished: \(passed)/\(results.count) passed")
                 Haptics.notify(passed > 0 ? .success : .warning)
             }
         }
@@ -990,7 +990,7 @@ final class AppModel: ObservableObject {
             testerTask?.cancel()
             testerTask = nil
             isTesting = false
-            testerProgress = "Stopped"
+            testerProgress = String(localized: "Stopped")
         }
     }
 
@@ -1001,19 +1001,19 @@ final class AppModel: ObservableObject {
     static func errnoText(_ code: Int32) -> String {
         switch Int(code) {
         case 0:
-            return "OK"
+            return String(localized: "OK")
         case -48, -98:
-            return "port already in use (EADDRINUSE, \(code))"
+            return String(localized: "port already in use (EADDRINUSE, \(code))")
         case -13:
-            return "permission denied (EACCES, \(code))"
+            return String(localized: "permission denied (EACCES, \(code))")
         case -12:
-            return "out of memory (ENOMEM, \(code))"
+            return String(localized: "out of memory (ENOMEM, \(code))")
         case -22:
-            return "invalid configuration (EINVAL, \(code))"
+            return String(localized: "invalid configuration (EINVAL, \(code))")
         case -9:
-            return "bad file descriptor (EBADF, \(code))"
+            return String(localized: "bad file descriptor (EBADF, \(code))")
         default:
-            return "error \(code)"
+            return String(localized: "error \(code)")
         }
     }
 }

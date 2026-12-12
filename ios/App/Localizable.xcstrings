@@ -29,6 +29,34 @@
         }
       }
     },
+    "%@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@)"
+          }
+        }
+      }
+    },
     "%@ (%lld): %@": {
       "localizations": {
         "en": {
@@ -297,6 +325,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld/%lld · %@"
+          }
+        }
+      }
+    },
+    "%llu · delay %llu ms": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%llu · delay %llu ms"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL %llu · задержка %llu мс"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL %llu · 延迟 %llu 毫秒"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL %llu · gecikme %llu ms"
           }
         }
       }
@@ -829,6 +885,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sistem Varsayılanı'nı, şifreli bir DoH sağlayıcısını veya Özel DoH (https://…) / UDP (ip veya ip:port) seçin."
+          }
+        }
+      }
+    },
+    "Chunk %llu ms · initial wait %llu ms": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chunk %llu ms · initial wait %llu ms"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фрагмент %llu мс · начальное ожидание %llu мс"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据片 %llu 毫秒 · 初始等待 %llu 毫秒"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parça %llu ms · başlangıç beklemesi %llu ms"
           }
         }
       }
@@ -1981,30 +2065,30 @@
         }
       }
     },
-    "Every request is probed sequentially through 127.0.0.1:%lld. Scheme defaults to https:// if omitted.": {
+    "Every request is probed sequentially through 127.0.0.1:%llu. Scheme defaults to https:// if omitted.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Every request is probed sequentially through 127.0.0.1:%lld. Scheme defaults to https:// if omitted."
+            "value": "Every request is probed sequentially through 127.0.0.1:%llu. Scheme defaults to https:// if omitted."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Каждый запрос последовательно проверяется через 127.0.0.1:%lld. Если схема не указана, используется https://."
+            "value": "Каждый запрос последовательно проверяется через 127.0.0.1:%llu. Если схема не указана, используется https://."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "每个请求都会依次通过 127.0.0.1:%lld 进行探测。省略协议时默认使用 https://。"
+            "value": "每个请求都会依次通过 127.0.0.1:%llu 进行探测。省略协议时默认使用 https://。"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Her istek 127.0.0.1:%lld üzerinden sırayla yoklanır. Şema belirtilmezse https:// varsayılır."
+            "value": "Her istek 127.0.0.1:%llu üzerinden sırayla yoklanır. Şema belirtilmezse https:// varsayılır."
           }
         }
       }
@@ -2353,6 +2437,34 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "HTTP %llu · SOCKS5 %llu · PAC %llu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP %llu · SOCKS5 %llu · PAC %llu"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP %llu · SOCKS5 %llu · PAC %llu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP %llu · SOCKS5 %llu · PAC %llu"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP %llu · SOCKS5 %llu · PAC %llu"
           }
         }
       }
@@ -3393,30 +3505,30 @@
         }
       }
     },
-    "Ports: HTTP %lld, SOCKS5 %lld, PAC %lld": {
+    "Ports: HTTP %llu, SOCKS5 %llu, PAC %llu": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ports: HTTP %lld, SOCKS5 %lld, PAC %lld"
+            "value": "Ports: HTTP %llu, SOCKS5 %llu, PAC %llu"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Порты: HTTP %lld, SOCKS5 %lld, PAC %lld"
+            "value": "Порты: HTTP %llu, SOCKS5 %llu, PAC %llu"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "端口：HTTP %lld，SOCKS5 %lld，PAC %lld"
+            "value": "端口：HTTP %llu，SOCKS5 %llu，PAC %llu"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Portlar: HTTP %lld, SOCKS5 %lld, PAC %lld"
+            "value": "Portlar: HTTP %llu, SOCKS5 %llu, PAC %llu"
           }
         }
       }
@@ -5005,6 +5117,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "TCP bölmeleri"
+          }
+        }
+      }
+    },
+    "TCP ×%llu · TLS records ×%llu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP ×%llu · TLS records ×%llu"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP ×%llu · TLS-записей ×%llu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP ×%llu · TLS 记录 ×%llu"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP ×%llu · TLS kayıt ×%llu"
           }
         }
       }

@@ -556,12 +556,12 @@ private struct ConfigImportView: View {
 
                 if let config = validatedConfig {
                     Section("Preview") {
-                        previewRow(title: String(localized: "TTL"), value: "\(config.ttl) · delay \(config.ttlDelayMs) ms")
-                        previewRow(title: String(localized: "Splits"), value: "TCP ×\(config.tcpSplitCount) · TLS records ×\(config.tlsRecordCount)")
-                        previewRow(title: String(localized: "Delays"), value: "Chunk \(config.chunkDelayMs) ms · initial wait \(config.initialWaitMs) ms")
+                        previewRow(title: String(localized: "TTL"), value: String(localized: "\(config.ttl) · delay \(config.ttlDelayMs) ms"))
+                        previewRow(title: String(localized: "Splits"), value: String(localized: "TCP ×\(config.tcpSplitCount) · TLS records ×\(config.tlsRecordCount)"))
+                        previewRow(title: String(localized: "Delays"), value: String(localized: "Chunk \(config.chunkDelayMs) ms · initial wait \(config.initialWaitMs) ms"))
                         previewRow(
                             title: String(localized: "Ports"),
-                            value: "HTTP \(config.httpPort) · SOCKS5 \(config.socksPort) · PAC \(config.pacPort)"
+                            value: String(localized: "HTTP \(config.httpPort) · SOCKS5 \(config.socksPort) · PAC \(config.pacPort)")
                         )
                         previewRow(title: String(localized: "DNS"), value: dnsPreviewText(for: config))
                         if !config.pacBypass.isEmpty {
@@ -614,7 +614,7 @@ private struct ConfigImportView: View {
     private func dnsPreviewText(for config: ShareableConfig) -> String {
         let name = DNSProvider(rawValue: config.dnsProvider)?.displayName ?? config.dnsProvider
         if config.dnsProvider == DNSProvider.custom.rawValue {
-            return "\(name) (\(config.customDNSServer))"
+            return String(localized: "\(name) (\(config.customDNSServer))")
         }
         return name
     }

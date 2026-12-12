@@ -221,12 +221,12 @@ struct CustomTuningView: View {
                     Button {
                         copyShareValue(draftShareLink, title: "Share link")
                     } label: {
-                        shareRow(title: "Copy Share Link", systemImage: "link", isCopied: copiedShareTitle == "Share link")
+                        shareRow(title: String(localized: "Copy Share Link"), systemImage: "link", isCopied: copiedShareTitle == "Share link")
                     }
                     .disabled(validatedDraftConfig == nil)
 
                     ShareLink(item: draftShareLink) {
-                        shareRow(title: "Share…", systemImage: "square.and.arrow.up", isCopied: false)
+                        shareRow(title: String(localized: "Share…"), systemImage: "square.and.arrow.up", isCopied: false)
                     }
                     .disabled(validatedDraftConfig == nil)
 
@@ -240,7 +240,7 @@ struct CustomTuningView: View {
                     Button {
                         showingImportConfig = true
                     } label: {
-                        shareRow(title: "Import Config…", systemImage: "tray.and.arrow.down", isCopied: false)
+                        shareRow(title: String(localized: "Import Config…"), systemImage: "tray.and.arrow.down", isCopied: false)
                     }
                 } header: {
                     Text("Share configuration")
@@ -404,17 +404,17 @@ struct CustomTuningView: View {
 
     private var portValidationError: String? {
         if parsedHTTPPort == nil {
-            return "HTTP port must be a number between 1024 and 65535."
+            return String(localized: "HTTP port must be a number between 1024 and 65535.")
         }
         if parsedSOCKSPort == nil {
-            return "SOCKS5 port must be a number between 1024 and 65535."
+            return String(localized: "SOCKS5 port must be a number between 1024 and 65535.")
         }
         if parsedPACPort == nil {
-            return "PAC port must be a number between 1024 and 65535."
+            return String(localized: "PAC port must be a number between 1024 and 65535.")
         }
         if let http = parsedHTTPPort, let socks = parsedSOCKSPort, let pac = parsedPACPort,
            Set([http, socks, pac]).count != 3 {
-            return "HTTP, SOCKS5, and PAC ports must all be different."
+            return String(localized: "HTTP, SOCKS5, and PAC ports must all be different.")
         }
         return nil
     }
@@ -556,16 +556,16 @@ private struct ConfigImportView: View {
 
                 if let config = validatedConfig {
                     Section("Preview") {
-                        previewRow(title: "TTL", value: "\(config.ttl) · delay \(config.ttlDelayMs) ms")
-                        previewRow(title: "Splits", value: "TCP ×\(config.tcpSplitCount) · TLS records ×\(config.tlsRecordCount)")
-                        previewRow(title: "Delays", value: "Chunk \(config.chunkDelayMs) ms · initial wait \(config.initialWaitMs) ms")
+                        previewRow(title: String(localized: "TTL"), value: "\(config.ttl) · delay \(config.ttlDelayMs) ms")
+                        previewRow(title: String(localized: "Splits"), value: "TCP ×\(config.tcpSplitCount) · TLS records ×\(config.tlsRecordCount)")
+                        previewRow(title: String(localized: "Delays"), value: "Chunk \(config.chunkDelayMs) ms · initial wait \(config.initialWaitMs) ms")
                         previewRow(
-                            title: "Ports",
+                            title: String(localized: "Ports"),
                             value: "HTTP \(config.httpPort) · SOCKS5 \(config.socksPort) · PAC \(config.pacPort)"
                         )
-                        previewRow(title: "DNS", value: dnsPreviewText(for: config))
+                        previewRow(title: String(localized: "DNS"), value: dnsPreviewText(for: config))
                         if !config.pacBypass.isEmpty {
-                            previewRow(title: "PAC bypass", value: config.pacBypass)
+                            previewRow(title: String(localized: "PAC bypass"), value: config.pacBypass)
                         }
 
                         Button {
@@ -622,7 +622,7 @@ private struct ConfigImportView: View {
     private func pasteFromClipboard() {
         guard let clipboard = UIPasteboard.general.string,
               !clipboard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            errorMessage = "Clipboard is empty. Copy a share link or JSON first."
+            errorMessage = String(localized: "Clipboard is empty. Copy a share link or JSON first.")
             Haptics.notify(.error)
             return
         }

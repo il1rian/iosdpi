@@ -112,7 +112,7 @@ struct CopyableValueRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(isCopied ? "\(title) copied" : "Copy \(title)")
+            .accessibilityLabel(isCopied ? String(localized: "\(title) copied") : String(localized: "Copy \(title)"))
         }
         .padding(.vertical, 2)
     }
@@ -152,13 +152,13 @@ struct FloatingControlBar: View {
         HStack(spacing: 10) {
             primaryButton(useGlass: useGlass)
             secondaryButton(
-                title: "Test",
+                title: String(localized: "Test"),
                 systemImage: "checkmark.seal",
                 useGlass: useGlass,
                 action: onStrategyTest
             )
             secondaryButton(
-                title: "Guide",
+                title: String(localized: "Guide"),
                 systemImage: "wifi",
                 useGlass: useGlass,
                 action: onSetupGuide
@@ -235,8 +235,8 @@ struct FloatingControlBar: View {
 
     private var primaryTitle: String {
         if isTransitioning {
-            return isRunning ? "Stopping…" : "Starting…"
+            return isRunning ? String(localized: "Stopping…") : String(localized: "Starting…")
         }
-        return isRunning ? "Stop" : "Start"
+        return isRunning ? String(localized: "Stop") : String(localized: "Start")
     }
 }

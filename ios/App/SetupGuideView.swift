@@ -10,11 +10,11 @@ struct SetupGuideView: View {
     var body: some View {
         Form {
             Section {
-                StepRow(number: 1, text: "Start the engine in iosdpi (tap Start) and leave it running.")
-                StepRow(number: 2, text: "Open Settings, tap Wi-Fi, then tap the blue (i) next to your network.")
-                StepRow(number: 3, text: "Tap Configure Proxy, choose Automatic, and enter the PAC URL below.")
-                StepRow(number: 4, text: "Keep iosdpi in the foreground, or turn on Background keep-alive.")
-                StepRow(number: 5, text: "Open https://example.com to verify, then run the in-app Strategy Tester.")
+                StepRow(number: 1, text: String(localized: "Start the engine in iosdpi (tap Start) and leave it running."))
+                StepRow(number: 2, text: String(localized: "Open Settings, tap Wi-Fi, then tap the blue (i) next to your network."))
+                StepRow(number: 3, text: String(localized: "Tap Configure Proxy, choose Automatic, and enter the PAC URL below."))
+                StepRow(number: 4, text: String(localized: "Keep iosdpi in the foreground, or turn on Background keep-alive."))
+                StepRow(number: 5, text: String(localized: "Open https://example.com to verify, then run the in-app Strategy Tester."))
             } header: {
                 Text("Wi-Fi proxy setup")
             } footer: {
@@ -23,9 +23,9 @@ struct SetupGuideView: View {
 
             Section("Values to copy") {
                 CopyableValueRow(title: "PAC URL", value: model.pacURL, copiedTitle: $copiedTitle)
-                CopyableValueRow(title: "Server", value: "127.0.0.1", copiedTitle: $copiedTitle)
-                CopyableValueRow(title: "HTTP port", value: "\(model.httpPort)", copiedTitle: $copiedTitle)
-                CopyableValueRow(title: "SOCKS5 port", value: "\(model.socksPort)", copiedTitle: $copiedTitle)
+                CopyableValueRow(title: String(localized: "Server"), value: "127.0.0.1", copiedTitle: $copiedTitle)
+                CopyableValueRow(title: String(localized: "HTTP port"), value: "\(model.httpPort)", copiedTitle: $copiedTitle)
+                CopyableValueRow(title: String(localized: "SOCKS5 port"), value: "\(model.socksPort)", copiedTitle: $copiedTitle)
             }
 
             Section {

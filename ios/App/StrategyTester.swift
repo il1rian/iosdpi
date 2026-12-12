@@ -64,7 +64,7 @@ final class StrategyTester: ObservableObject {
 
             let rc = CoreBridge.shared.update(config: cfg)
             if rc != 0 {
-                onProgress(completed, total, "\(preset.displayName): config update failed (\(rc))")
+                onProgress(completed, total, String(localized: "\(preset.displayName): config update failed (\(rc))"))
             }
 
             // Give the engine a moment to pick up the new strategy.
@@ -72,7 +72,7 @@ final class StrategyTester: ObservableObject {
 
             for url in urls {
                 if Task.isCancelled { break }
-                onProgress(completed, total, "\(preset.displayName) · \(url)")
+                onProgress(completed, total, String(localized: "\(preset.displayName) · \(url)"))
 
                 let probe = await Self.probe(urlString: url, proxyPort: proxyPort)
                 if Task.isCancelled { break }
@@ -88,7 +88,7 @@ final class StrategyTester: ObservableObject {
                 output.append(result)
                 completed += 1
                 onResult?(result)
-                onProgress(completed, total, "\(preset.displayName) · \(url)")
+                onProgress(completed, total, String(localized: "\(preset.displayName) · \(url)"))
             }
         }
 
@@ -111,7 +111,7 @@ final class StrategyTester: ObservableObject {
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             return ProbeOutcome(passed: false, latencyMs: 0,
-                                errorText: "Invalid URL (use http:// or https://)",
+                                errorText: String(localized: "Invalid URL (use http:// or https://)"),
                                 detail: "")
         }
 
@@ -149,10 +149,10 @@ final class StrategyTester: ObservableObject {
             if passed {
                 return ProbeOutcome(passed: true, latencyMs: latency,
                                     errorText: "",
-                                    detail: "HTTP \(status) · \(data.count) bytes")
+                                    detail: String(localized: "HTTP \(status) · \(data.count) bytes"))
             }
             return ProbeOutcome(passed: false, latencyMs: latency,
-                                errorText: "HTTP \(status)",
+                                errorText: String(localized: "HTTP \(status)"),
                                 detail: "\(data.count) bytes")
         } catch {
             let latency = Int(Date().timeIntervalSince(started) * 1000)
@@ -160,11 +160,11 @@ final class StrategyTester: ObservableObject {
             if nsError.domain == NSURLErrorDomain {
                 let name = errorName(for: nsError.code)
                 return ProbeOutcome(passed: false, latencyMs: latency,
-                                    errorText: "\(name) (\(nsError.code)): \(nsError.localizedDescription)",
+                                    errorText: String(localized: "\(name) (\(nsError.code)): \(nsError.localizedDescription)"),
                                     detail: "")
             }
             return ProbeOutcome(passed: false, latencyMs: latency,
-                                errorText: "\(nsError.domain) \(nsError.code): \(nsError.localizedDescription)",
+                                errorText: String(localized: "\(nsError.domain) \(nsError.code): \(nsError.localizedDescription)"),
                                 detail: "")
         }
     }
@@ -479,7 +479,7 @@ struct StrategyTesterView: View {
                 }
             } label: {
                 Label(
-                    copiedResults ? "Copied results" : "Copy results",
+                    copiedResults ? String(localized: "Copied results") : String(localized: "Copy results"),
                     systemImage: copiedResults ? "checkmark.circle.fill" : "doc.on.doc"
                 )
                 .foregroundStyle(copiedResults ? Color.green : Color.accentColor)

@@ -60,19 +60,19 @@ final class BackgroundKeepAlive: ObservableObject {
             try session.setActive(true)
             sessionActive = true
         } catch {
-            errorText = "Audio session failed: \(error.localizedDescription)"
+            errorText = String(localized: "Audio session failed: \(error.localizedDescription)")
             cleanup()
             return
         }
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1) else {
-            errorText = "Could not create a 44.1 kHz mono format."
+            errorText = String(localized: "Could not create a 44.1 kHz mono format.")
             cleanup()
             return
         }
         if buffer == nil {
             guard let silent = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100) else {
-                errorText = "Could not allocate the silent buffer."
+                errorText = String(localized: "Could not allocate the silent buffer.")
                 cleanup()
                 return
             }
@@ -99,7 +99,7 @@ final class BackgroundKeepAlive: ObservableObject {
         do {
             try engine.start()
         } catch {
-            errorText = "Audio engine failed: \(error.localizedDescription)"
+            errorText = String(localized: "Audio engine failed: \(error.localizedDescription)")
             cleanup()
             return
         }
@@ -148,7 +148,7 @@ final class BackgroundKeepAlive: ObservableObject {
                 isActive = true
                 errorText = nil
             } catch {
-                errorText = "Audio resume failed: \(error.localizedDescription)"
+                errorText = String(localized: "Audio resume failed: \(error.localizedDescription)")
                 cleanup()
                 isActive = false
             }
@@ -167,7 +167,7 @@ final class BackgroundKeepAlive: ObservableObject {
                 try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             } catch {
                 if errorText == nil {
-                    errorText = "Could not release the audio session: \(error.localizedDescription)"
+                    errorText = String(localized: "Could not release the audio session: \(error.localizedDescription)")
                 }
             }
             sessionActive = false

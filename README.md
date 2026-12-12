@@ -135,7 +135,9 @@ Optional app features, in the order they appear on the main screen:
 - `ios/` — SwiftUI app (single target/scheme `iosdpi`): `AppModel` state,
   `CoreBridge` as the only Swift→C facade (lifecycle, log ring, DoH via
   `URLSession`), preset/custom UI, strategy tester, config sharing, silent
-  audio keep-alive. No NetworkExtension/VPN code exists.
+  audio keep-alive. Localized via `Localizable.xcstrings` (English source;
+  Russian, Simplified Chinese, and Turkish translations). No
+  NetworkExtension/VPN code exists.
 - Tests: 8 C suites via `make -C core test|asan`, plus
   standalone Swift config tests and static iOS validation in CI/QA scripts.
 

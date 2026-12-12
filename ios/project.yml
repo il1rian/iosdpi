@@ -13,6 +13,11 @@ options:
     iOS: "16.0"
   createIntermediateGroups: true
   generateEmptyDirectories: false
+  knownRegions:
+    - en
+    - ru
+    - zh-Hans
+    - tr
 
 settings:
   base:

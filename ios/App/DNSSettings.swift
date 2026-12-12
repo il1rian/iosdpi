@@ -14,23 +14,23 @@ enum DNSProvider: String, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .system: return "System Default"
+        case .system: return String(localized: "System Default")
         case .cloudflare: return "Cloudflare DoH"
         case .google: return "Google DoH"
         case .quad9: return "Quad9 DoH"
         case .adguard: return "AdGuard DoH"
-        case .custom: return "Custom"
+        case .custom: return String(localized: "Custom")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .system: return "OS resolver (subject to ISP DNS blocking)"
+        case .system: return String(localized: "OS resolver (subject to ISP DNS blocking)")
         case .cloudflare: return "https://1.1.1.1/dns-query"
         case .google: return "https://8.8.8.8/dns-query"
         case .quad9: return "https://9.9.9.9/dns-query"
         case .adguard: return "https://94.140.14.14/dns-query"
-        case .custom: return "DoH (https://…) or UDP (IP / IP:port)"
+        case .custom: return String(localized: "DoH (https://…) or UDP (IP / IP:port)")
         }
     }
 
@@ -65,36 +65,36 @@ enum DNSEndpointParser {
     static func validate(_ raw: String) -> DNSEndpointValidation {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return .invalid("Enter a DoH URL (https://…) or UDP IP[:port].")
+            return .invalid(String(localized: "Enter a DoH URL (https://…) or UDP IP[:port]."))
         }
         let maxLen = Int(DPI_MAX_DNS_SERVER) - 1
         guard trimmed.utf8.count <= maxLen else {
-            return .invalid("DNS address is too long (max \(maxLen) characters).")
+            return .invalid(String(localized: "DNS address is too long (max \(maxLen) characters)."))
         }
         if trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7f }) {
-            return .invalid("DNS address cannot contain spaces or non-ASCII characters.")
+            return .invalid(String(localized: "DNS address cannot contain spaces or non-ASCII characters."))
         }
 
         let lower = trimmed.lowercased()
         if lower.hasPrefix("http://") {
-            return .invalid("DoH requires https:// (plain http:// is not supported).")
+            return .invalid(String(localized: "DoH requires https:// (plain http:// is not supported)."))
         }
 
         if lower.hasPrefix("https://") {
             guard let components = URLComponents(string: trimmed),
                   components.scheme?.lowercased() == "https",
                   let host = components.host, !host.isEmpty else {
-                return .invalid("Enter a valid https:// DoH URL, e.g. https://1.1.1.1/dns-query.")
+                return .invalid(String(localized: "Enter a valid https:// DoH URL, e.g. https://1.1.1.1/dns-query."))
             }
             if components.user != nil || components.password != nil {
-                return .invalid("DoH URL cannot contain a username or password.")
+                return .invalid(String(localized: "DoH URL cannot contain a username or password."))
             }
             if let port = components.port, !(1...65535).contains(port) {
-                return .invalid("DoH port must be between 1 and 65535.")
+                return .invalid(String(localized: "DoH port must be between 1 and 65535."))
             }
             guard URL(string: trimmed) != nil,
                   dpi_dns_classify_server(trimmed) == DPI_DNS_DOH else {
-                return .invalid("Enter a valid https:// DoH URL, e.g. https://1.1.1.1/dns-query.")
+                return .invalid(String(localized: "Enter a valid https:// DoH URL, e.g. https://1.1.1.1/dns-query."))
             }
             let strippedHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             let isIPLiteral = dpi_dns_classify_server(strippedHost) == DPI_DNS_UDP
@@ -102,22 +102,22 @@ enum DNSEndpointParser {
         }
 
         if trimmed.contains("://") {
-            return .invalid("Unsupported URL scheme. Use https:// for DoH, or enter a UDP IP[:port].")
+            return .invalid(String(localized: "Unsupported URL scheme. Use https:// for DoH, or enter a UDP IP[:port]."))
         }
 
         if trimmed.hasPrefix("[") {
             guard let closeIdx = trimmed.firstIndex(of: "]") else {
-                return .invalid("Missing closing ']' in IPv6 address.")
+                return .invalid(String(localized: "Missing closing ']' in IPv6 address."))
             }
             let afterBracket = trimmed.index(after: closeIdx)
             if afterBracket < trimmed.endIndex {
                 guard trimmed[afterBracket] == ":" else {
-                    return .invalid("Expected ':port' after ']' in IPv6 address.")
+                    return .invalid(String(localized: "Expected ':port' after ']' in IPv6 address."))
                 }
                 let portStr = String(trimmed[trimmed.index(after: afterBracket)...])
                 guard let port = Int(portStr), (1...65535).contains(port),
                       portStr.allSatisfy(\.isNumber) else {
-                    return .invalid("Port must be between 1 and 65535.")
+                    return .invalid(String(localized: "Port must be between 1 and 65535."))
                 }
             }
         } else {
@@ -128,13 +128,13 @@ enum DNSEndpointParser {
                       portStr.allSatisfy(\.isNumber),
                       let port = Int(portStr),
                       (1...65535).contains(port) else {
-                    return .invalid("Port must be between 1 and 65535.")
+                    return .invalid(String(localized: "Port must be between 1 and 65535."))
                 }
             }
         }
 
         guard dpi_dns_classify_server(trimmed) == DPI_DNS_UDP else {
-            return .invalid("Enter a valid IPv4/IPv6 address (e.g. 208.67.222.222:443 or [2606:4700:4700::1111]:5353).")
+            return .invalid(String(localized: "Enter a valid IPv4/IPv6 address (e.g. 208.67.222.222:443 or [2606:4700:4700::1111]:5353)."))
         }
         return .valid(normalized: trimmed, isDoH: false, usesDomainHost: false)
     }

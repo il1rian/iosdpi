@@ -1,5 +1,9 @@
 # iosdpi
 
+## Other language versions
+
+**English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-Hans.md) · [Türkçe](docs/README.tr.md)
+
 A loopback DPI-circumvention proxy for iPhone/iPad. The app runs a small
 local proxy engine on your device and desynchronizes the first bytes of each
 connection (TLS ClientHello record splitting, TCP segmentation, low-TTL

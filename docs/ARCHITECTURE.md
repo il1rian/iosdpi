@@ -1,8 +1,9 @@
 # iosdpi Architecture
 
 Deep technical reference. Companion docs: `AGENTS.md` (agent invariants),
-`README.md` (user guide). Everything below is verified against the source at
-audit time; uncertain/dead areas are called out explicitly.
+`README.md` (user guide; translations in `docs/README.*.md`). Everything below
+is verified against the source at audit time; uncertain/dead areas are called
+out explicitly.
 
 ## End-to-End Request Lifecycle
 

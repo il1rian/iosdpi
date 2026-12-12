@@ -182,6 +182,7 @@ enum socks_stage {
 
 struct socks_conn {
     struct dpicore *core;
+    dpi_active_t registry;
     int fd;
     dpi_buf_t in;
     dpi_buf_t out;
@@ -200,6 +201,7 @@ static void socks_free_conn(struct socks_conn *c) {
     if (c == NULL) {
         return;
     }
+    dpi_core_untrack_active(c->core, &c->registry);
     if (c->timer != NULL) {
         dpi_timer_cancel(c->timer);
         c->timer = NULL;
@@ -222,6 +224,10 @@ static void socks_close_conn(struct socks_conn *c) {
         c->fd = -1;
     }
     socks_free_conn(c);
+}
+
+static void socks_force_close(void *object) {
+    socks_close_conn((struct socks_conn *)object);
 }
 
 static void socks_timer_cb(void *user) {
@@ -477,6 +483,7 @@ static void socks_on_accept(struct dpicore *core, int fd, void *user) {
     }
     c->core = core;
     c->fd = fd;
+    dpi_core_track_active(core, &c->registry, c, socks_force_close);
     c->stage = SOCKS_GREETING;
     dpi_buf_init(&c->in);
     dpi_buf_init(&c->out);
@@ -488,6 +495,9 @@ static void socks_on_accept(struct dpicore *core, int fd, void *user) {
     timeout = core->cfg.io_timeout_ms != 0 ? core->cfg.io_timeout_ms
                                            : SOCKS_IO_TIMEOUT;
     c->timer = dpi_timer_add(core->loop, timeout, socks_timer_cb, c);
+    if (c->timer == NULL) {
+        socks_close_conn(c);
+    }
 }
 
 int dpi_socks5_start(struct dpicore *core) {

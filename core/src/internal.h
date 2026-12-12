@@ -39,10 +39,18 @@ extern "C" {
 struct dpi_loop;
 struct dpi_dns;
 
+typedef struct dpi_active {
+    struct dpi_active *next;
+    void *object;
+    void (*close)(void *object);
+    int registered;
+} dpi_active_t;
+
 struct dpicore {
     dpi_config_t cfg;
     dpi_stats_t stats;
     pthread_mutex_t stats_lock;
+    pthread_mutex_t callback_lock; /* protects DoH callback + DNS handle */
 
     struct dpi_loop *loop;
     struct dpi_dns *dns;
@@ -55,14 +63,15 @@ struct dpicore {
     void *http_listener;
     void *socks_listener;
     void *pac_listener;
+    dpi_active_t *active_head;
 
+    atomic_int verbose;
     dpi_doh_fn doh_fn;
     void *doh_user;
 
     pthread_t thread;
     atomic_int running;      /* 1 while the loop thread is alive        */
     atomic_int stop_requested;
-    int sigpipe_installed;
     int started_once;
 };
 
@@ -142,6 +151,14 @@ typedef struct dpi_timer dpi_timer_t;
 typedef void (*dpi_io_cb)(dpi_loop_t *loop, int fd, uint32_t events, void *user);
 typedef void (*dpi_task_cb)(void *user);
 
+typedef struct dpi_loop_task {
+    struct dpi_loop_task *next;
+    dpi_task_cb cb;
+    void *user;
+    void (*cleanup)(void *user);
+    int heap_owned;
+} dpi_loop_task_t;
+
 #define DPI_EV_READ 0x1u
 #define DPI_EV_WRITE 0x2u
 
@@ -162,6 +179,14 @@ void dpi_loop_stop(dpi_loop_t *loop);
 
 /* Thread-safe wakeup; `cb` runs on the loop thread, in order, soon. */
 int dpi_loop_post(dpi_loop_t *loop, dpi_task_cb cb, void *user);
+int dpi_loop_post_cleanup(dpi_loop_t *loop, dpi_task_cb cb, void *user,
+                          void (*cleanup)(void *user));
+int dpi_loop_post_task(dpi_loop_t *loop, dpi_loop_task_t *task);
+
+void dpi_core_track_active(struct dpicore *core, dpi_active_t *active,
+                           void *object, void (*close)(void *object));
+void dpi_core_untrack_active(struct dpicore *core, dpi_active_t *active);
+void dpi_core_close_active(struct dpicore *core);
 
 uint64_t dpi_now_ms(void); /* CLOCK_MONOTONIC milliseconds */
 
@@ -187,6 +212,7 @@ typedef struct dpi_tls_info {
     size_t sni_len;
     size_t sni_mid;       /* sni_offset + sni_len / 2                    */
     size_t handshake_len; /* declared handshake length + 4               */
+    size_t record_len;    /* complete first TLS record length (header+body) */
     char sni[DPI_MAX_SNI_LEN + 1];
 } dpi_tls_info_t;
 
@@ -298,8 +324,10 @@ int dpi_dns_update(dpi_dns_t *dns, const char *server, uint16_t cache_ttl_sec);
 void dpi_dns_flush_cache(dpi_dns_t *dns);
 
 /*
- * Resolve asynchronously. `cb` is always invoked exactly once, on the loop
- * thread, with err == 0 and a sockaddr (port filled in) or err < 0.
+ * Resolve asynchronously. When the loop remains active, an accepted operation
+ * invokes `cb` exactly once on the loop thread, with err == 0 and a sockaddr
+ * (port filled in) or err < 0. During shutdown, queued callbacks are cancelled
+ * and their completion storage is reclaimed without invoking user callbacks.
  * `host` may be a literal IPv4/IPv6 address, in which case cb is posted
  * immediately. The callback must not free `dns`.
  */

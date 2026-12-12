@@ -26,7 +26,7 @@ void dpi_log_impl(struct dpicore *core, dpi_log_level_t level, const char *fmt, 
     if (core == NULL || core->log_fn == NULL) {
         return;
     }
-    if ((level == DPI_LOG_TRACE || level == DPI_LOG_DEBUG) && !core->cfg.verbose) {
+    if ((level == DPI_LOG_TRACE || level == DPI_LOG_DEBUG) && !atomic_load(&core->verbose)) {
         return;
     }
 

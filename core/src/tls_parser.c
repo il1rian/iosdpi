@@ -86,6 +86,7 @@ int dpi_tls_parse_client_hello(const uint8_t *buf, size_t len,
     if (frag_len > len - 5) {
         return -EAGAIN;
     }
+    out->record_len = 5 + frag_len;
     if (frag_len < 4) {
         /* Not even a handshake header: cannot be a ClientHello record. */
         return -EAGAIN;

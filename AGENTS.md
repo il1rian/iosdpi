@@ -84,9 +84,10 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
    (`initial_wait_ms` default 120 ms, cap 16384 B) → desync plan (Stage A/B)
    → staged send → bidirectional relay (256 KiB/128 KiB watermarks, idle
    timer). Responses are never desynced. No retry/second preset on failure.
-5. **Stop**: `dpicore_stop` posts stop task, joins engine, tears down
-   listeners→DNS→loop; Swift destroys handle. Next start uses a **fresh**
-   handle (stats/DNS cache reset).
+5. **Stop**: `dpicore_stop` directly wakes/stops the loop and joins its thread;
+   teardown stops listeners, joins DNS workers, closes all core-registered
+   accepted connections/tunnels, then frees the loop. Swift destroys handle.
+   Next start uses a **fresh** handle (stats/DNS cache reset).
 
 ## C ↔ Swift Interface Contract
 
@@ -151,13 +152,16 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   engine start (and restart) and stops at engine stop. `AppModel` subscribes to
   `BackgroundKeepAlive.$isActive/$errorText` (Combine, `@MainActor` sink) so
   interruption/session-failure state always reaches the UI.
-- **`io_timeout_ms`**: `uint16_t`; header "default 120000" comment is wrong —
-  engine clamps to **65535 ms** (0→65535). Listener handshake timers are
-  one-shot at accept, never refreshed; tunnel idle timers refresh on traffic.
+- **`io_timeout_ms`**: `uint16_t`, default/max **65535 ms** (0→65535).
+  Listener handshake timers are absolute one-shot deadlines from accept;
+  tunnel idle timers refresh on traffic.
 - **Event-loop backends**: `DPI_HAVE_KQUEUE` is defined only when
   `__APPLE__ && !DPI_FORCE_POLL`; CI's second Darwin run
   (`EXTRA_DEFS=-DDPI_FORCE_POLL`) genuinely exercises the poll backend on
   macOS. Keep all kqueue code behind that macro, never raw `__APPLE__`.
+- **TCP segmentation is best-effort**: split writes plus `TCP_MAXSEG` do not
+  guarantee matching wire-level TCP packet boundaries; the kernel and
+  offload paths may resegment or coalesce data.
 - **TCP split cap**: `DPI_MAX_TCP_SPLIT` (8) is the single cap shared by the C
   slicer (`slice_lengths`), `clamp_config`, the Custom tuning stepper, and
   `ShareableConfig` validation. Plans may still exceed 8 segments only via

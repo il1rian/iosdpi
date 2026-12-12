@@ -9,7 +9,6 @@
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,12 +52,6 @@ struct dpi_timer {
     size_t heap_index; /* SIZE_MAX when not in the heap */
 };
 
-struct loop_task {
-    dpi_task_cb cb;
-    void *user;
-    struct loop_task *next;
-};
-
 struct ready_item {
     int fd;
     uint32_t events;
@@ -88,8 +81,8 @@ struct dpi_loop {
     size_t heap_cap;
 
     pthread_mutex_t task_lock;
-    struct loop_task *task_head;
-    struct loop_task *task_tail;
+    dpi_loop_task_t *task_head;
+    dpi_loop_task_t *task_tail;
 
     atomic_int stop;
     int in_run;
@@ -308,21 +301,63 @@ static void loop_wake(dpi_loop_t *loop) {
 #endif
 }
 
+void dpi_core_track_active(struct dpicore *core, dpi_active_t *active,
+                           void *object, void (*close)(void *object)) {
+    if (core == NULL || active == NULL || object == NULL || close == NULL) {
+        return;
+    }
+    active->object = object;
+    active->close = close;
+    active->next = core->active_head;
+    active->registered = 1;
+    core->active_head = active;
+}
+
+void dpi_core_untrack_active(struct dpicore *core, dpi_active_t *active) {
+    dpi_active_t **pp;
+    if (core == NULL || active == NULL || !active->registered) {
+        return;
+    }
+    pp = &core->active_head;
+    while (*pp != NULL) {
+        if (*pp == active) {
+            *pp = active->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    active->next = NULL;
+    active->object = NULL;
+    active->close = NULL;
+    active->registered = 0;
+}
+
+void dpi_core_close_active(struct dpicore *core) {
+    if (core == NULL) {
+        return;
+    }
+    while (core->active_head != NULL) {
+        dpi_active_t *active = core->active_head;
+        void *object = active->object;
+        void (*close)(void *) = active->close;
+        core->active_head = active->next;
+        active->next = NULL;
+        active->registered = 0;
+        active->object = NULL;
+        active->close = NULL;
+        if (close != NULL) {
+            close(object);
+        }
+    }
+}
+
 /* -------------------------- task queue ---------------------------- */
 
-int dpi_loop_post(dpi_loop_t *loop, dpi_task_cb cb, void *user) {
-    struct loop_task *task;
-
-    if (loop == NULL || cb == NULL) {
+static int loop_enqueue_task(dpi_loop_t *loop, dpi_loop_task_t *task) {
+    if (loop == NULL || task == NULL || task->cb == NULL) {
         return -EINVAL;
     }
-    task = (struct loop_task *)calloc(1, sizeof(*task));
-    if (task == NULL) {
-        return -ENOMEM;
-    }
-    task->cb = cb;
-    task->user = user;
-
+    task->next = NULL;
     pthread_mutex_lock(&loop->task_lock);
     if (loop->task_tail != NULL) {
         loop->task_tail->next = task;
@@ -331,14 +366,48 @@ int dpi_loop_post(dpi_loop_t *loop, dpi_task_cb cb, void *user) {
     }
     loop->task_tail = task;
     pthread_mutex_unlock(&loop->task_lock);
-
     loop_wake(loop);
     return 0;
 }
 
+int dpi_loop_post_task(dpi_loop_t *loop, dpi_loop_task_t *task) {
+    if (task == NULL) {
+        return -EINVAL;
+    }
+    task->heap_owned = 0;
+    return loop_enqueue_task(loop, task);
+}
+
+int dpi_loop_post_cleanup(dpi_loop_t *loop, dpi_task_cb cb, void *user,
+                          void (*cleanup)(void *user)) {
+    dpi_loop_task_t *task;
+    int rc;
+
+    if (loop == NULL || cb == NULL) {
+        return -EINVAL;
+    }
+    task = (dpi_loop_task_t *)calloc(1, sizeof(*task));
+    if (task == NULL) {
+        return -ENOMEM;
+    }
+    task->cb = cb;
+    task->user = user;
+    task->cleanup = cleanup;
+    task->heap_owned = 1;
+    rc = loop_enqueue_task(loop, task);
+    if (rc != 0) {
+        free(task);
+    }
+    return rc;
+}
+
+int dpi_loop_post(dpi_loop_t *loop, dpi_task_cb cb, void *user) {
+    return dpi_loop_post_cleanup(loop, cb, user, NULL);
+}
+
 static void loop_run_tasks(dpi_loop_t *loop) {
-    struct loop_task *list;
-    struct loop_task *next;
+    dpi_loop_task_t *list;
+    dpi_loop_task_t *next;
 
     pthread_mutex_lock(&loop->task_lock);
     list = loop->task_head;
@@ -347,22 +416,44 @@ static void loop_run_tasks(dpi_loop_t *loop) {
     pthread_mutex_unlock(&loop->task_lock);
 
     while (list != NULL) {
+        dpi_task_cb cb = list->cb;
+        void *user = list->user;
+        void (*cleanup)(void *) = list->cleanup;
+        int heap_owned = list->heap_owned;
         next = list->next;
-        list->cb(list->user);
-        free(list);
+        cb(user);
+        if (cleanup != NULL) {
+            cleanup(user);
+        }
+        if (heap_owned) {
+            free(list);
+        }
         list = next;
     }
 }
 
 /* -------------------------- entries ------------------------------- */
 
-static struct loop_entry *find_entry(dpi_loop_t *loop, int fd) {
-    size_t i;
+static size_t entry_lower_bound(const dpi_loop_t *loop, int fd) {
+    size_t lo = 0;
+    size_t hi = loop->nentries;
 
-    for (i = 0; i < loop->nentries; i++) {
-        if (loop->entries[i].active && loop->entries[i].fd == fd) {
-            return &loop->entries[i];
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (loop->entries[mid].fd < fd) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
+    }
+    return lo;
+}
+
+static struct loop_entry *find_entry(dpi_loop_t *loop, int fd) {
+    size_t i = entry_lower_bound(loop, fd);
+    if (i < loop->nentries && loop->entries[i].active &&
+        loop->entries[i].fd == fd) {
+        return &loop->entries[i];
     }
     return NULL;
 }
@@ -426,14 +517,21 @@ int dpi_loop_add(dpi_loop_t *loop, int fd, uint32_t events, dpi_io_cb cb,
         loop->capentries = cap;
     }
 
-    e = &loop->entries[loop->nentries];
-    memset(e, 0, sizeof(*e));
-    e->fd = fd;
-    e->events = events;
-    e->cb = cb;
-    e->user = user;
-    e->active = 1;
-    loop->nentries++;
+    {
+        size_t i = entry_lower_bound(loop, fd);
+        if (i < loop->nentries) {
+            memmove(&loop->entries[i + 1], &loop->entries[i],
+                    (loop->nentries - i) * sizeof(loop->entries[0]));
+        }
+        e = &loop->entries[i];
+        memset(e, 0, sizeof(*e));
+        e->fd = fd;
+        e->events = events;
+        e->cb = cb;
+        e->user = user;
+        e->active = 1;
+        loop->nentries++;
+    }
 
 #if defined(DPI_HAVE_KQUEUE)
     kq_set(loop, e, events);
@@ -476,8 +574,9 @@ int dpi_loop_del(dpi_loop_t *loop, int fd) {
 #endif
     i = (size_t)(e - loop->entries);
     loop->nentries--;
-    if (i != loop->nentries) {
-        loop->entries[i] = loop->entries[loop->nentries];
+    if (i < loop->nentries) {
+        memmove(&loop->entries[i], &loop->entries[i + 1],
+                (loop->nentries - i) * sizeof(loop->entries[0]));
     }
     memset(&loop->entries[loop->nentries], 0, sizeof(loop->entries[0]));
     loop_wake(loop);
@@ -583,9 +682,18 @@ void dpi_loop_free(dpi_loop_t *loop) {
     pthread_mutex_unlock(&loop->timer_lock);
 
     while (loop->task_head != NULL) {
-        struct loop_task *next = loop->task_head->next;
-        free(loop->task_head);
+        dpi_loop_task_t *task = loop->task_head;
+        dpi_loop_task_t *next = task->next;
+        void (*cleanup)(void *) = task->cleanup;
+        void *user = task->user;
+        int heap_owned = task->heap_owned;
         loop->task_head = next;
+        if (cleanup != NULL) {
+            cleanup(user);
+        }
+        if (heap_owned) {
+            free(task);
+        }
     }
     loop->task_tail = NULL;
 
@@ -1098,14 +1206,6 @@ static void *engine_thread_main(void *arg) {
     return NULL;
 }
 
-static void engine_stop_task(void *user) {
-    struct dpicore *core = (struct dpicore *)user;
-
-    if (core->loop != NULL) {
-        dpi_loop_stop(core->loop);
-    }
-}
-
 dpicore_t *dpicore_create(const dpi_config_t *cfg, dpi_log_fn log_fn,
                           void *log_user) {
     struct dpicore *core;
@@ -1125,10 +1225,11 @@ dpicore_t *dpicore_create(const dpi_config_t *cfg, dpi_log_fn log_fn,
     core->log_fn = log_fn;
     core->log_user = log_user;
     pthread_mutex_init(&core->stats_lock, NULL);
+    pthread_mutex_init(&core->callback_lock, NULL);
     atomic_init(&core->running, 0);
     atomic_init(&core->stop_requested, 0);
     core->started_once = 0;
-    core->sigpipe_installed = 0;
+    atomic_init(&core->verbose, core->cfg.verbose ? 1 : 0);
     core->loop = NULL;
     core->dns = NULL;
     core->http_listener = NULL;
@@ -1141,13 +1242,19 @@ dpicore_t *dpicore_create(const dpi_config_t *cfg, dpi_log_fn log_fn,
 }
 
 static void core_teardown(struct dpicore *core) {
+    dpi_dns_t *dns;
+
     dpi_http_proxy_stop(core);
     dpi_socks5_stop(core);
     dpi_pac_stop(core);
-    if (core->dns != NULL) {
-        dpi_dns_destroy(core->dns);
-        core->dns = NULL;
+    pthread_mutex_lock(&core->callback_lock);
+    dns = core->dns;
+    core->dns = NULL;
+    pthread_mutex_unlock(&core->callback_lock);
+    if (dns != NULL) {
+        dpi_dns_destroy(dns);
     }
+    dpi_core_close_active(core);
     if (core->loop != NULL) {
         dpi_loop_free(core->loop);
         core->loop = NULL;
@@ -1156,6 +1263,7 @@ static void core_teardown(struct dpicore *core) {
 
 int dpicore_start(dpicore_t *core) {
     int rc;
+    dpi_dns_t *dns = NULL;
 
     if (core == NULL) {
         return -EINVAL;
@@ -1169,13 +1277,6 @@ int dpicore_start(dpicore_t *core) {
 
     atomic_store(&core->stop_requested, 0);
 
-#ifdef SIGPIPE
-    if (!core->sigpipe_installed) {
-        (void)signal(SIGPIPE, SIG_IGN);
-        core->sigpipe_installed = 1;
-    }
-#endif
-
     rc = dpi_loop_init(&core->loop);
     if (rc != 0) {
         core->loop = NULL;
@@ -1183,14 +1284,16 @@ int dpicore_start(dpicore_t *core) {
     }
 
     rc = dpi_dns_create(core, core->cfg.dns_server, core->cfg.dns_cache_ttl_sec,
-                        &core->dns);
+                        &dns);
     if (rc != 0) {
-        core->dns = NULL;
         dpi_loop_free(core->loop);
         core->loop = NULL;
         return rc;
     }
-    dpi_dns_set_doh(core->dns, core->doh_fn, core->doh_user);
+    pthread_mutex_lock(&core->callback_lock);
+    core->dns = dns;
+    dpi_dns_set_doh(dns, core->doh_fn, core->doh_user);
+    pthread_mutex_unlock(&core->callback_lock);
 
     if (core->cfg.enable_http) {
         rc = dpi_http_proxy_start(core);
@@ -1248,7 +1351,7 @@ int dpicore_stop(dpicore_t *core) {
     }
 
     if (atomic_exchange(&core->stop_requested, 1) == 0 && core->loop != NULL) {
-        (void)dpi_loop_post(core->loop, engine_stop_task, core);
+        dpi_loop_stop(core->loop);
     }
 
     if (pthread_equal(pthread_self(), core->thread)) {
@@ -1273,7 +1376,7 @@ static void apply_cfg_update(void *user) {
     struct cfg_update *u = (struct cfg_update *)user;
 
     u->core->cfg = u->cfg;
-    free(u);
+    atomic_store(&u->core->verbose, u->cfg.verbose ? 1 : 0);
 }
 
 int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
@@ -1299,10 +1402,13 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     if (core->loop == NULL || !atomic_load(&core->running) ||
         pthread_equal(pthread_self(), core->thread)) {
         core->cfg = copy;
+        atomic_store(&core->verbose, copy.verbose ? 1 : 0);
+        pthread_mutex_lock(&core->callback_lock);
         if (core->dns != NULL) {
             (void)dpi_dns_update(core->dns, copy.dns_server,
                                  copy.dns_cache_ttl_sec);
         }
+        pthread_mutex_unlock(&core->callback_lock);
         return 0;
     }
 
@@ -1312,11 +1418,13 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     }
     u->cfg = copy;
     u->core = core;
+    pthread_mutex_lock(&core->callback_lock);
     if (core->dns != NULL) {
         (void)dpi_dns_update(core->dns, copy.dns_server,
                              copy.dns_cache_ttl_sec);
     }
-    if (dpi_loop_post(core->loop, apply_cfg_update, u) != 0) {
+    pthread_mutex_unlock(&core->callback_lock);
+    if (dpi_loop_post_cleanup(core->loop, apply_cfg_update, u, free) != 0) {
         free(u);
         return -ENOMEM;
     }
@@ -1338,6 +1446,7 @@ void dpicore_destroy(dpicore_t *core) {
         return;
     }
     (void)dpicore_stop(core);
+    pthread_mutex_destroy(&core->callback_lock);
     pthread_mutex_destroy(&core->stats_lock);
     free(core);
 }
@@ -1346,18 +1455,24 @@ void dpicore_set_doh_callback(dpicore_t *core, dpi_doh_fn fn, void *user) {
     if (core == NULL) {
         return;
     }
+    pthread_mutex_lock(&core->callback_lock);
     core->doh_fn = fn;
     core->doh_user = user;
     if (core->dns != NULL) {
         dpi_dns_set_doh(core->dns, fn, user);
     }
+    pthread_mutex_unlock(&core->callback_lock);
 }
 
 void dpicore_flush_dns_cache(dpicore_t *core) {
-    if (core == NULL || core->dns == NULL) {
+    if (core == NULL) {
         return;
     }
-    dpi_dns_flush_cache(core->dns);
+    pthread_mutex_lock(&core->callback_lock);
+    if (core->dns != NULL) {
+        dpi_dns_flush_cache(core->dns);
+    }
+    pthread_mutex_unlock(&core->callback_lock);
 }
 
 uint16_t dpicore_http_port(const dpicore_t *core) {
@@ -1495,6 +1610,7 @@ enum tunnel_state {
 
 struct tunnel {
     struct dpicore *core;
+    dpi_active_t registry;
     dpi_loop_t *loop;
     int cfd;
     int sfd;
@@ -1533,11 +1649,12 @@ struct tunnel {
     uint64_t bytes_down;
     int active;
     int delay_satisfied;   /* current segment's delay has been waited for */
+    size_t staged_source_len;
 };
 
 static void tunnel_close(struct tunnel *t);
 static void tunnel_fail(struct tunnel *t, const char *why);
-static void tunnel_try_decide(struct tunnel *t);
+static void tunnel_try_decide(struct tunnel *t, int force);
 static void tunnel_staged_next(struct tunnel *t);
 static void tunnel_update_interest(struct tunnel *t);
 static void tunnel_idle_cb(void *user);
@@ -1593,6 +1710,7 @@ static void tunnel_close(struct tunnel *t) {
         return;
     }
     t->state = T_DONE;
+    dpi_core_untrack_active(t->core, &t->registry);
 
     if (t->timer != NULL) {
         dpi_timer_cancel(t->timer);
@@ -1630,6 +1748,10 @@ static void tunnel_close(struct tunnel *t) {
     free(t);
 }
 
+static void tunnel_force_close(void *object) {
+    tunnel_close((struct tunnel *)object);
+}
+
 static void tunnel_fail(struct tunnel *t, const char *why) {
     if (t->state == T_DONE) {
         return;
@@ -1641,14 +1763,18 @@ static void tunnel_fail(struct tunnel *t, const char *why) {
 }
 
 static int tunnel_setup_fd(struct tunnel *t, int fd) {
-    (void)t;
     if (dpi_set_nonblock(fd) != 0) {
         return -errno;
     }
     (void)dpi_set_cloexec(fd);
     (void)dpi_set_nosigpipe(fd);
     (void)dpi_set_nodelay(fd);
-    (void)dpi_set_maxseg(fd, 1200);
+    if (fd == t->sfd &&
+        (t->core->cfg.flags & (DPI_STRAT_TCP_SPLIT |
+                               DPI_STRAT_TLS_REC_SPLIT |
+                               DPI_STRAT_TTL_DISORDER)) != 0) {
+        (void)dpi_set_maxseg(fd, 1200);
+    }
     return 0;
 }
 
@@ -1704,7 +1830,7 @@ static void tunnel_initial_timeout_cb(void *user) {
         return;
     }
     if (t->state == T_WAIT_INITIAL) {
-        tunnel_try_decide(t);
+        tunnel_try_decide(t, 1);
     }
 }
 
@@ -1763,30 +1889,34 @@ static void tunnel_on_connect_ready(dpi_loop_t *loop, int fd, uint32_t events,
     if (initial_ms > 0) {
         t->timer = dpi_timer_add(t->loop, initial_ms, tunnel_initial_timeout_cb, t);
     }
-    tunnel_try_decide(t);
+    tunnel_try_decide(t, 0);
 }
 
-static int tunnel_build_fallback_plan(struct tunnel *t) {
+static int tunnel_build_fallback_plan(struct tunnel *t, size_t source_len) {
+    if (source_len > t->c2s.len) {
+        return -EINVAL;
+    }
     memset(&t->plan, 0, sizeof(t->plan));
-    t->plan.app_buf = (uint8_t *)malloc(t->c2s.len != 0 ? t->c2s.len : 1);
+    t->plan.app_buf = (uint8_t *)malloc(source_len != 0 ? source_len : 1);
     if (t->plan.app_buf == NULL) {
         return -ENOMEM;
     }
-    if (t->c2s.len != 0) {
-        memcpy(t->plan.app_buf, t->c2s.p, t->c2s.len);
+    if (source_len != 0) {
+        memcpy(t->plan.app_buf, t->c2s.p, source_len);
     }
-    t->plan.app_len = t->c2s.len;
+    t->plan.app_len = source_len;
     t->plan.kind = DPI_PAYLOAD_RAW;
     t->plan.nseg = 1;
     t->plan.seg_off[0] = 0;
-    t->plan.seg_len[0] = t->c2s.len;
+    t->plan.seg_len[0] = source_len;
     t->plan.seg_delay_ms[0] = 0;
     t->plan.seg_low_ttl[0] = 0;
     t->plan_valid = 1;
     return 0;
 }
 
-static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls) {
+static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
+                          size_t source_len) {
     int rc;
     int interesting;
 
@@ -1798,20 +1928,23 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls) {
         t->timer = NULL;
     }
 
-    if (t->c2s.len == 0) {
+    if (source_len > t->c2s.len) {
+        source_len = t->c2s.len;
+    }
+    if (source_len == 0) {
         tunnel_enter_relay(t);
         return;
     }
 
     memset(&t->plan, 0, sizeof(t->plan));
     t->plan_valid = 0;
-    rc = dpi_desync_build_plan(&t->core->cfg, t->c2s.p, t->c2s.len, tls, &t->plan);
+    rc = dpi_desync_build_plan(&t->core->cfg, t->c2s.p, source_len, tls, &t->plan);
     if (rc != 0 || t->plan.nseg == 0 || t->plan.nseg > DPI_MAX_DESYNC_CHUNKS ||
         t->plan.app_buf == NULL) {
         if (rc == 0) {
             dpi_desync_plan_free(&t->plan);
         }
-        if (tunnel_build_fallback_plan(t) != 0) {
+        if (tunnel_build_fallback_plan(t, source_len) != 0) {
             tunnel_fail(t, "out of memory");
             return;
         }
@@ -1823,8 +1956,24 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls) {
         if (tls->sni_len != 0) {
             DPI_STAT_INC(t->core, tls_sni_parsed);
         }
-        if ((t->core->cfg.flags & DPI_STRAT_TLS_REC_SPLIT) != 0) {
-            DPI_STAT_INC(t->core, tls_rec_split_applied);
+        if ((t->core->cfg.flags & DPI_STRAT_TLS_REC_SPLIT) != 0 &&
+            t->plan.kind == DPI_PAYLOAD_TLS) {
+            size_t off = 0;
+            unsigned records = 0;
+            while (off + 5 <= t->plan.app_len &&
+                   t->plan.app_buf[off] == 0x16 &&
+                   t->plan.app_buf[off + 1] == 0x03) {
+                size_t record_len = ((size_t)t->plan.app_buf[off + 3] << 8) |
+                                    t->plan.app_buf[off + 4];
+                if (record_len > t->plan.app_len - off - 5) {
+                    break;
+                }
+                off += 5 + record_len;
+                records++;
+            }
+            if (off == t->plan.app_len && records > 1) {
+                DPI_STAT_INC(t->core, tls_rec_split_applied);
+            }
         }
     }
 
@@ -1833,6 +1982,7 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls) {
         DPI_STAT_INC(t->core, desync_applied);
     }
 
+    t->staged_source_len = source_len;
     t->state = T_STAGED;
     t->seg = 0;
     t->seg_sent = 0;
@@ -1842,11 +1992,12 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls) {
     tunnel_staged_next(t);
 }
 
-static void tunnel_try_decide(struct tunnel *t) {
+static void tunnel_try_decide(struct tunnel *t, int force) {
     dpi_tls_info_t tls;
     int have_tls = 0;
     int ready = 0;
     size_t cap;
+    size_t source_len = 0;
 
     if (t->state != T_WAIT_INITIAL) {
         return;
@@ -1865,11 +2016,12 @@ static void tunnel_try_decide(struct tunnel *t) {
 
         if (total > 0 && t->c2s.len >= total) {
             memset(&tls, 0, sizeof(tls));
-            if (dpi_tls_parse_client_hello(t->c2s.p, t->c2s.len, &tls) == 0) {
+            if (dpi_tls_parse_client_hello(t->c2s.p, total, &tls) == 0) {
                 ready = 1;
                 have_tls = 1;
+                source_len = tls.record_len != 0 ? tls.record_len : total;
             } else {
-                /* Malformed/truncated: treat as opaque payload. */
+                /* A complete but unsupported record is forwarded opaquely. */
                 ready = 1;
             }
         }
@@ -1884,11 +2036,17 @@ static void tunnel_try_decide(struct tunnel *t) {
             ready = 1;
         }
     }
+    if (!ready && (force || t->c_eof)) {
+        ready = 1;
+    }
     if (!ready) {
         return;
     }
 
-    tunnel_decide(t, have_tls ? &tls : NULL);
+    if (source_len == 0) {
+        source_len = t->c2s.len;
+    }
+    tunnel_decide(t, have_tls ? &tls : NULL, source_len);
 }
 
 static void tunnel_staged_timer_cb(void *user) {
@@ -1916,15 +2074,21 @@ static void tunnel_restore_ttl(struct tunnel *t) {
 static void tunnel_finish_staged(struct tunnel *t) {
     tunnel_restore_ttl(t);
     if (t->plan_valid) {
-        if (t->plan.nseg > 1) {
+        if ((t->core->cfg.flags & DPI_STRAT_TCP_SPLIT) != 0 &&
+            t->plan.nseg > 1) {
             DPI_STAT_INC(t->core, tcp_split_applied);
         }
         dpi_desync_plan_free(&t->plan);
         t->plan_valid = 0;
     }
 
-    /* The plan covered every byte buffered before the decision. */
-    dpi_buf_consume(&t->c2s, t->c2s.len);
+    /* Consume only the source bytes represented by the staged plan. */
+    if (t->staged_source_len > t->c2s.len) {
+        tunnel_fail(t, "staged source length exceeded buffered data");
+        return;
+    }
+    dpi_buf_consume(&t->c2s, t->staged_source_len);
+    t->staged_source_len = 0;
     t->sent_c2s = 0;
     t->seg = 0;
     t->seg_sent = 0;
@@ -2090,12 +2254,14 @@ int dpi_tunnel_start(struct dpicore *core, int client_fd, const char *host,
     DPI_STAT_INC(core, connections_total);
     DPI_STAT_INC(core, connections_active);
     t->active = 1;
+    dpi_core_track_active(core, &t->registry, t, tunnel_force_close);
 
     rc = dpi_dns_resolve(core->dns, t->host, port, tunnel_on_resolved, t);
     if (rc != 0) {
         DPI_STAT_INC(core, connections_failed);
         DPI_STAT_ADD(core, connections_active, (uint64_t)-1);
         t->active = 0;
+        dpi_core_untrack_active(core, &t->registry);
         dpi_buf_free(&t->c2s);
         dpi_buf_free(&t->s2c);
         free(t);
@@ -2502,7 +2668,7 @@ static void tunnel_on_client_io(dpi_loop_t *loop, int fd, uint32_t events,
                 tunnel_close(t);
                 return;
             }
-            tunnel_try_decide(t);
+            tunnel_try_decide(t, t->c_eof);
         }
         return;
     }

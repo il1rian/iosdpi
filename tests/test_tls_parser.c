@@ -39,6 +39,23 @@ int test_tls_parser_suite(void) {
     memset(&info, 0xEE, sizeof(info));
     T_CHECK_EQ(dpi_tls_parse_client_hello(g_ch, len, &info), 0);
     check_sni(g_ch, &info, "www.example.com");
+    T_CHECK_EQ(info.record_len, len);
+    /* Parsing one complete ClientHello must report only that record's
+     * boundary even when the TCP read also contains the next TLS record. */
+    {
+        static const uint8_t next_record[] = {
+            0x17, 0x03, 0x03, 0x00, 0x01, 0x00
+        };
+        uint8_t coalesced[8192];
+        memcpy(coalesced, g_ch, len);
+        memcpy(coalesced + len, next_record, sizeof(next_record));
+        T_CHECK_EQ(dpi_tls_parse_client_hello(
+                       coalesced, len + sizeof(next_record), &info), 0);
+        T_CHECK_EQ(dpi_tls_record_total_len(coalesced,
+                                            len + sizeof(next_record)), len);
+        T_CHECK_EQ(info.record_len, len);
+        check_sni(coalesced, &info, "www.example.com");
+    }
     T_CHECK_EQ(info.record_version, 0x0301);
     T_CHECK_EQ(info.legacy_version, 0x0303);
     T_CHECK_EQ(info.handshake_len, len - 5);

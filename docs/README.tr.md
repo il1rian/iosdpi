@@ -1,8 +1,12 @@
+<div align="center">
+
 ![iosdpi](iosdpi_banner.svg)
 
-## Diğer dil sürümleri
+**iOS DPI aşma proxy'si**
 
-[English](README.en.md) · [Русский](README.ru.md) · [简体中文](README.zh-Hans.md) · **Türkçe**
+**Diğer dil sürümleri:** [English](README.en.md) · [Русский](README.ru.md) · [简体中文](README.zh-Hans.md) · **Türkçe**
+
+</div>
 
 iPhone/iPad için bir loopback DPI aşma proxy'si. Uygulama, cihazınızda küçük bir
 yerel proxy motoru çalıştırır ve her bağlantının ilk baytlarını eşzamanlılık dışına

@@ -1,8 +1,12 @@
+<div align="center">
+
 ![iosdpi](docs/iosdpi_banner.svg)
 
-## Other language versions
+**iOS DPI-circumvention proxy**
 
-**English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-Hans.md) · [Türkçe](docs/README.tr.md)
+**Other language versions:** **English** · [Русский](docs/README.ru.md) · [简体中文](docs/README.zh-Hans.md) · [Türkçe](docs/README.tr.md)
+
+</div>
 
 A loopback DPI-circumvention proxy for iPhone/iPad. The app runs a small
 local proxy engine on your device and desynchronizes the first bytes of each

@@ -1,8 +1,12 @@
+<div align="center">
+
 ![iosdpi](iosdpi_banner.svg)
 
-## 其他语言版本
+**iOS DPI 规避代理**
 
-[English](README.en.md) · [Русский](README.ru.md) · **简体中文** · [Türkçe](README.tr.md)
+**其他语言版本：** [English](README.en.md) · [Русский](README.ru.md) · **简体中文** · [Türkçe](README.tr.md)
+
+</div>
 
 一款适用于 iPhone/iPad 的环回（loopback）DPI 规避代理。应用在设备上运行一个小型
 本地代理引擎，将每条连接的最初几个字节打乱同步（TLS ClientHello 记录拆分、TCP

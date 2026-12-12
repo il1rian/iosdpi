@@ -1,4 +1,4 @@
-# iosdpi
+![iosdpi](iosdpi_banner.svg)
 
 ## Другие языковые версии
 

@@ -60,7 +60,7 @@ ios/App/SetupGuideView.swift   Wi-Fi steps (Configure Proxy -> Automatic -> PAC 
 ios/App/BackgroundKeepAlive.swift  Silent AVAudioPlayerNode loop (.playback/.mixWithOthers)
 ios/App/LogConsoleView.swift   Monospace log viewer (copy/clear/autoscroll)
 ios/App/LiquidGlassStyle.swift Haptics, onChangeCompat, CopyableValueRow, FloatingControlBar (glass iOS26+)
-docs/README.*.md               README translations mirroring root README.md (en/ru/zh-Hans/tr); keep in sync
+docs/README.*.md               README translations mirroring root README.md (en/ru/zh-Hans/tr); keep in sync; docs/iosdpi_banner.svg = README banner
 .github/workflows/ios-build.yml macos-15 ASan + swiftc config tests; xcode-27 xcodegen unsigned IPA (30d artifact)
 tools/qa-all.sh                Gate: contracts, LF, mock compile, ASan, release, validate-ios.py
 tools/validate-ios.py          Static iOS/project/workflow/bridge checks (92; PyYAML; never compiles Swift)

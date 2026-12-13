@@ -638,6 +638,18 @@ static void *mock_udp_dns_thread(void *arg) {
             memcpy(resp + rlen, a, 4);
             rlen += 4;
         }
+        if (strcmp(qname, "wrongid.example") == 0 && qtype == 1) {
+            /* Stray wrong-ID datagram first, then the real answer. */
+            uint8_t save0 = resp[0];
+            uint8_t save1 = resp[1];
+
+            resp[0] ^= 0xFF;
+            resp[1] ^= 0xFF;
+            (void)sendto(m->fd, resp, rlen, 0, (const struct sockaddr *)&peer,
+                         peerlen);
+            resp[0] = save0;
+            resp[1] = save1;
+        }
         (void)sendto(m->fd, resp, rlen, 0, (const struct sockaddr *)&peer,
                      peerlen);
     }
@@ -785,6 +797,18 @@ static void test_udp_doh_and_cache_flush(void) {
         T_CHECK_EQ(((struct sockaddr_in6 *)(void *)&ctx.addr)
                        ->sin6_addr.s6_addr[15],
                    0x42);
+        ctx_destroy(&ctx);
+
+        /* 3b. A wrong-ID datagram ahead of the real answer is dropped and
+         * the exchange still succeeds within the same query. */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "wrongid.example", 443, resolve_cb,
+                                   &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_MEM_EQ(&((struct sockaddr_in *)(void *)&ctx.addr)->sin_addr,
+                       "\xcb\x00\x71\x2a", 4); /* 203.0.113.42 */
         ctx_destroy(&ctx);
 
         /* 4. Custom UDP DNS NXDOMAIN fails closed (does not leak to system). */

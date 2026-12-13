@@ -391,9 +391,13 @@ static void *t_upstream_main(void *arg) {
     tv.tv_sec = 3;
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    if (up->mode == 2) {
+    if (up->mode == 2 || up->mode == 4) {
         static const char banner[] = "BANNER hello\r\n";
         (void)t_send_all(fd, banner, sizeof(banner) - 1);
+        if (up->mode == 4) {
+            close(fd);
+            return NULL;
+        }
         (void)shutdown(fd, SHUT_WR);
         for (;;) {
             ssize_t n = recv(fd, up->buf + up->len, 1024, 0);
@@ -401,6 +405,43 @@ static void *t_upstream_main(void *arg) {
                 break;
             }
             up->len += (size_t)n;
+        }
+        close(fd);
+        return NULL;
+    }
+
+    if (up->mode == 3) {
+        /* Read one Content-Length framed request, then reply. */
+        size_t need = 0;
+
+        for (;;) {
+            size_t he = t_find_headers_end(up->buf, up->len);
+            ssize_t n;
+
+            if (he > 0) {
+                const char *cl = strstr(up->buf, "Content-Length: ");
+                if (cl != NULL) {
+                    need = he + (size_t)atoi(cl + 16);
+                }
+                if (need > 0 && up->len >= need) {
+                    break;
+                }
+            }
+            if (up->len >= sizeof(up->buf) - 1) {
+                break;
+            }
+            n = recv(fd, up->buf + up->len, sizeof(up->buf) - 1 - up->len, 0);
+            if (n <= 0) {
+                break;
+            }
+            up->len += (size_t)n;
+            up->buf[up->len] = '\0';
+        }
+        {
+            static const char resp[] =
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK";
+            up->buf[up->len] = '\0';
+            (void)t_send_all(fd, resp, sizeof(resp) - 1);
         }
         close(fd);
         return NULL;
@@ -515,7 +556,8 @@ static void test_http_listener(void) {
         size_t i;
         char resp[4096];
 
-        T_CHECK_EQ(t_start_upstream(&up, 0, &th), 0);
+        int up_rc = t_start_upstream(&up, 0, &th);
+        T_CHECK_EQ(up_rc, 0);
         fd = t_connect_port(http_port);
         T_CHECK(fd >= 0);
         hn = snprintf(head, sizeof(head),
@@ -539,8 +581,10 @@ static void test_http_listener(void) {
         if (fd >= 0) {
             close(fd);
         }
-        pthread_join(th, NULL);
-        close(up.lfd);
+        if (up_rc == 0) {
+            pthread_join(th, NULL);
+            close(up.lfd);
+        }
         T_CHECK(up.len >= 40000u);
         T_CHECK(strstr(up.buf, "POST /up HTTP/1.1\r\n") != NULL);
     }
@@ -556,7 +600,8 @@ static void test_http_listener(void) {
         char resp[8192];
         size_t used;
 
-        T_CHECK_EQ(t_start_upstream(&up, 1, &th), 0);
+        int up_rc = t_start_upstream(&up, 1, &th);
+        T_CHECK_EQ(up_rc, 0);
         fd = t_connect_port(http_port);
         T_CHECK(fd >= 0);
         rn = snprintf(req, sizeof(req),
@@ -606,8 +651,10 @@ static void test_http_listener(void) {
         if (fd >= 0) {
             close(fd);
         }
-        pthread_join(th, NULL);
-        close(up.lfd);
+        if (up_rc == 0) {
+            pthread_join(th, NULL);
+            close(up.lfd);
+        }
         T_CHECK(strstr(up.buf, "GET /first HTTP/1.1\r\n") != NULL);
         T_CHECK(strstr(up.buf, "GET /second HTTP/1.1\r\n") != NULL);
         T_CHECK(strstr(up.buf, "http://127.0.0.1") == NULL);
@@ -623,7 +670,8 @@ static void test_http_listener(void) {
         char resp[8192];
         size_t used;
 
-        T_CHECK_EQ(t_start_upstream(&up, 2, &th), 0);
+        int up_rc = t_start_upstream(&up, 2, &th);
+        T_CHECK_EQ(up_rc, 0);
         fd = t_connect_port(http_port);
         T_CHECK(fd >= 0);
         rn = snprintf(req, sizeof(req),
@@ -641,8 +689,155 @@ static void test_http_listener(void) {
         if (fd >= 0) {
             close(fd);
         }
-        pthread_join(th, NULL);
-        close(up.lfd);
+        if (up_rc == 0) {
+            pthread_join(th, NULL);
+            close(up.lfd);
+        }
+    }
+
+    /* Banner + full close, with client payload already in flight: the
+     * buffered banner must still reach the client. */
+    {
+        struct t_upstream up;
+        pthread_t th;
+        int fd;
+        char req[512];
+        int rn;
+        char resp[8192];
+
+        int up_rc = t_start_upstream(&up, 4, &th);
+        T_CHECK_EQ(up_rc, 0);
+        fd = t_connect_port(http_port);
+        T_CHECK(fd >= 0);
+        rn = snprintf(req, sizeof(req),
+                      "CONNECT 127.0.0.1:%u HTTP/1.1\r\n"
+                      "Host: 127.0.0.1:%u\r\n\r\nHELLO",
+                      (unsigned)up.port, (unsigned)up.port);
+        T_CHECK(rn > 0);
+        if (fd >= 0 && rn > 0) {
+            T_CHECK_EQ(t_send_all(fd, req, (size_t)rn), 0);
+            (void)t_read_until(fd, resp, sizeof(resp), "BANNER");
+            T_CHECK(strstr(resp, "BANNER hello") != NULL);
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (up_rc == 0) {
+            pthread_join(th, NULL);
+            close(up.lfd);
+        }
+    }
+
+    /* Body gate: a fake request line inside a POST body in the initial
+     * flight must be forwarded byte-identical, never rewritten. */
+    {
+        struct t_upstream up;
+        pthread_t th;
+        int fd;
+        char head[256];
+        char bodytxt[512];
+        int hn;
+        int bn;
+        char resp[4096];
+
+        int up_rc = t_start_upstream(&up, 3, &th);
+        T_CHECK_EQ(up_rc, 0);
+        fd = t_connect_port(http_port);
+        T_CHECK(fd >= 0);
+        bn = snprintf(bodytxt, sizeof(bodytxt),
+                      "PAYLOAD\r\n\r\nGET http://127.0.0.1:%u/evil HTTP/1.1\r\n"
+                      "Host: z\r\n\r\nEND",
+                      (unsigned)up.port);
+        hn = snprintf(head, sizeof(head),
+                      "POST http://127.0.0.1:%u/up HTTP/1.1\r\n"
+                      "Host: 127.0.0.1\r\nContent-Length: %d\r\n\r\n",
+                      (unsigned)up.port, bn);
+        T_CHECK(hn > 0 && bn > 0);
+        if (fd >= 0 && hn > 0 && bn > 0) {
+            T_CHECK_EQ(t_send_all(fd, head, (size_t)hn), 0);
+            T_CHECK_EQ(t_send_all(fd, bodytxt, (size_t)bn), 0);
+            T_CHECK(t_read_until(fd, resp, sizeof(resp), "\r\n\r\nOK") > 0);
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (up_rc == 0) {
+            pthread_join(th, NULL);
+            close(up.lfd);
+        }
+        T_CHECK(strstr(up.buf, "GET http://127.0.0.1") != NULL);
+        T_CHECK(strstr(up.buf, "GET /evil") == NULL);
+        T_CHECK(strstr(up.buf, "PAYLOAD\r\n\r\nGET http://") != NULL);
+    }
+
+    /* Authority mismatch: a second request for a different origin on the
+     * same tunnel must not be rewritten into this origin's connection. */
+    {
+        struct t_upstream up;
+        pthread_t th;
+        int fd;
+        char req[512];
+        int rn;
+        char resp[8192];
+        size_t used;
+        char expect[128];
+
+        int up_rc = t_start_upstream(&up, 1, &th);
+        T_CHECK_EQ(up_rc, 0);
+        fd = t_connect_port(http_port);
+        T_CHECK(fd >= 0);
+        rn = snprintf(req, sizeof(req),
+                      "GET http://127.0.0.1:%u/first HTTP/1.1\r\n"
+                      "Host: 127.0.0.1\r\n\r\n",
+                      (unsigned)up.port);
+        T_CHECK(rn > 0);
+        if (fd >= 0 && rn > 0) {
+            T_CHECK_EQ(t_send_all(fd, req, (size_t)rn), 0);
+            used = t_read_until(fd, resp, sizeof(resp), "\r\n\r\nOK");
+            T_CHECK(used > 0);
+            rn = snprintf(req, sizeof(req),
+                          "GET http://127.0.0.1:%u/second HTTP/1.1\r\n"
+                          "Host: 127.0.0.1\r\n\r\n",
+                          (unsigned)(up.port + 1));
+            T_CHECK(rn > 0);
+            T_CHECK_EQ(t_send_all(fd, req, (size_t)rn), 0);
+            {
+                size_t total = used;
+                uint64_t deadline = dpi_now_ms() + 8000;
+
+                while (dpi_now_ms() < deadline && total + 1 < sizeof(resp)) {
+                    struct pollfd pfd;
+                    ssize_t n;
+
+                    pfd.fd = fd;
+                    pfd.events = POLLIN;
+                    pfd.revents = 0;
+                    if (poll(&pfd, 1, 200) <= 0) {
+                        continue;
+                    }
+                    n = recv(fd, resp + total, sizeof(resp) - total - 1, 0);
+                    if (n <= 0) {
+                        break;
+                    }
+                    total += (size_t)n;
+                    resp[total] = '\0';
+                    if (count_occurrences(resp, "\r\n\r\nOK") >= 2) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+        if (up_rc == 0) {
+            pthread_join(th, NULL);
+            close(up.lfd);
+        }
+        snprintf(expect, sizeof(expect), "GET http://127.0.0.1:%u/second",
+                 (unsigned)(up.port + 1));
+        T_CHECK(strstr(up.buf, expect) != NULL);
+        T_CHECK(strstr(up.buf, "GET /second") == NULL);
     }
 
     dpicore_stop(core);

@@ -221,7 +221,8 @@ static void test_pac_listener(void) {
             reader.fd = fd;
             reader.len = 0;
             reader.buf[0] = '\0';
-            T_CHECK_EQ(pthread_create(&rth, NULL, pac_reader_main, &reader), 0);
+            int rth_rc = pthread_create(&rth, NULL, pac_reader_main, &reader);
+            T_CHECK_EQ(rth_rc, 0);
             memset(junk, 'A', sizeof(junk));
             memcpy(junk, req, sizeof(req) - 1);
             while (sent < sizeof(junk)) {
@@ -234,7 +235,9 @@ static void test_pac_listener(void) {
                     break;
                 }
             }
-            pthread_join(rth, NULL);
+            if (rth_rc == 0) {
+                pthread_join(rth, NULL);
+            }
             T_CHECK(strstr(reader.buf, "HTTP/1.1 200") != NULL);
             T_CHECK(strstr(reader.buf, "HTTP/1.1 400") == NULL);
             close(fd);
@@ -314,9 +317,64 @@ static void test_pac_bypass_injection(void) {
     dpicore_destroy(core);
 }
 
+/* A bypass list whose expanded rules exceed the body cap still yields a
+ * complete valid PAC (200): the rules that fit plus the final return. */
+static void test_pac_overflow_partial(void) {
+    dpi_config_t cfg;
+    dpicore_t *core;
+    char buf[16384];
+    size_t len = 0;
+    uint16_t port;
+    char bypass[512];
+    size_t pos = 0;
+    int i;
+
+    for (i = 0; i < 170; i++) {
+        int n = snprintf(bypass + pos, sizeof(bypass) - pos, "%saa",
+                         i ? "," : "");
+        if (n <= 0 || (size_t)n >= sizeof(bypass) - pos) {
+            break;
+        }
+        pos += (size_t)n;
+    }
+
+    dpi_config_default(&cfg);
+    cfg.enable_http = false;
+    cfg.enable_socks = false;
+    cfg.enable_pac = true;
+    cfg.http_port = 18082;
+    cfg.pac_port = 0;
+    dpi_config_set_pac_bypass(&cfg, bypass);
+
+    core = dpicore_create(&cfg, NULL, NULL);
+    T_CHECK(core != NULL);
+    if (core == NULL) {
+        return;
+    }
+    T_CHECK_EQ(dpicore_start(core), 0);
+    port = dpicore_pac_port(core);
+    T_CHECK(port != 0);
+
+    T_CHECK_EQ(pac_request(port, "GET", "/proxy.pac", buf, sizeof(buf), &len),
+               0);
+    T_CHECK(strstr(buf, "HTTP/1.1 200") != NULL);
+    T_CHECK(strstr(buf, "HTTP/1.1 500") == NULL);
+    T_CHECK(strstr(buf, "return \"PROXY 127.0.0.1:18082; DIRECT\";") != NULL);
+    T_CHECK(strstr(buf, "dnsDomainIs(host, \".aa\")") != NULL);
+    {
+        int rules = count_occurrences_text(buf, "dnsDomainIs(host,");
+        T_CHECK(rules > 50);
+        T_CHECK(rules < 170);
+    }
+
+    dpicore_stop(core);
+    dpicore_destroy(core);
+}
+
 int test_pac_suite(void) {
     T_SUITE_BEGIN("pac");
     test_pac_listener();
     test_pac_bypass_injection();
+    test_pac_overflow_partial();
     return g_failures;
 }

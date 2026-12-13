@@ -4,7 +4,13 @@
 #include "internal.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 static void test_greeting(void) {
     uint8_t g1[] = {0x05, 0x02, 0x00, 0x02};
@@ -196,6 +202,179 @@ static void test_reply(void) {
                -EINVAL);
 }
 
+/* ---------- listener: pipelined greeting+request+payload ---------- */
+
+struct socks_upstream {
+    int lfd;
+    uint16_t port;
+    pthread_t th;
+    uint8_t buf[8192];
+    size_t len;
+};
+
+static void *socks_upstream_main(void *arg) {
+    struct socks_upstream *up = (struct socks_upstream *)arg;
+    struct pollfd pfd;
+    struct timeval tv;
+    int fd;
+
+    pfd.fd = up->lfd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, 8000) <= 0) {
+        return NULL;
+    }
+    fd = accept(up->lfd, NULL, NULL);
+    if (fd < 0) {
+        return NULL;
+    }
+    memset(&tv, 0, sizeof(tv));
+    tv.tv_sec = 3;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    while (up->len < 6000) {
+        ssize_t n = recv(fd, up->buf + up->len, sizeof(up->buf) - up->len, 0);
+        if (n <= 0) {
+            break;
+        }
+        up->len += (size_t)n;
+    }
+    close(fd);
+    return NULL;
+}
+
+static int socks_send_all(int fd, const uint8_t *buf, size_t len) {
+    while (len > 0) {
+        ssize_t n = send(fd, buf, len, 0);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return -1;
+        }
+        buf += (size_t)n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static void test_socks_listener_pipelined(void) {
+    dpi_config_t cfg;
+    dpicore_t *core;
+    struct socks_upstream up;
+    struct sockaddr_in sin;
+    socklen_t slen = sizeof(sin);
+    uint16_t socks_port;
+    int fd;
+    uint8_t flight[8192];
+    size_t flen = 0;
+    uint8_t replies[64];
+    size_t got = 0;
+    uint64_t deadline;
+    size_t i;
+    int up_rc;
+
+    memset(&up, 0, sizeof(up));
+    up.lfd = socket(AF_INET, SOCK_STREAM, 0);
+    T_CHECK(up.lfd >= 0);
+    if (up.lfd < 0) {
+        return;
+    }
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_addr.s_addr = htonl(0x7f000001u);
+    sin.sin_port = 0;
+    T_CHECK_EQ(bind(up.lfd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+    T_CHECK_EQ(listen(up.lfd, 4), 0);
+    T_CHECK_EQ(getsockname(up.lfd, (struct sockaddr *)&sin, &slen), 0);
+    up.port = ntohs(sin.sin_port);
+    up_rc = pthread_create(&up.th, NULL, socks_upstream_main, &up);
+    T_CHECK_EQ(up_rc, 0);
+
+    dpi_config_default(&cfg);
+    cfg.enable_http = false;
+    cfg.enable_socks = true;
+    cfg.enable_pac = false;
+    cfg.socks_port = 0;
+    core = dpicore_create(&cfg, NULL, NULL);
+    T_CHECK(core != NULL);
+    if (core == NULL) {
+        close(up.lfd);
+        return;
+    }
+    T_CHECK_EQ(dpicore_start(core), 0);
+    socks_port = dpicore_socks_port(core);
+    T_CHECK(socks_port != 0);
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    T_CHECK(fd >= 0);
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(socks_port);
+    sin.sin_addr.s_addr = htonl(0x7f000001u);
+    T_CHECK_EQ(connect(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+
+    /* Greeting + CONNECT request + 6000 payload bytes in one flight:
+     * processing must start at the complete request instead of capping
+     * the input (4096) and closing. */
+    flight[flen++] = 0x05;
+    flight[flen++] = 0x01;
+    flight[flen++] = 0x00;
+    flight[flen++] = 0x05;
+    flight[flen++] = 0x01;
+    flight[flen++] = 0x00;
+    flight[flen++] = 0x01;
+    flight[flen++] = 127;
+    flight[flen++] = 0;
+    flight[flen++] = 0;
+    flight[flen++] = 1;
+    flight[flen++] = (uint8_t)(up.port >> 8);
+    flight[flen++] = (uint8_t)(up.port & 0xFF);
+    for (i = 0; i < 6000; i++) {
+        flight[flen++] = 'S';
+    }
+    T_CHECK_EQ(socks_send_all(fd, flight, flen), 0);
+
+    deadline = dpi_now_ms() + 8000;
+    while (got < 12 && dpi_now_ms() < deadline) {
+        struct pollfd pfd;
+        ssize_t n;
+
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 200) <= 0) {
+            continue;
+        }
+        n = recv(fd, replies + got, sizeof(replies) - got, 0);
+        if (n <= 0) {
+            break;
+        }
+        got += (size_t)n;
+    }
+    T_CHECK(got >= 12);
+    if (got >= 12) {
+        T_CHECK_EQ(replies[0], 0x05);
+        T_CHECK_EQ(replies[1], 0x00);
+        T_CHECK_EQ(replies[2], 0x05);
+        T_CHECK_EQ(replies[3], 0x00);
+    }
+    close(fd);
+    if (up_rc == 0) {
+        pthread_join(up.th, NULL);
+    }
+    close(up.lfd);
+    T_CHECK_EQ(up.len, 6000);
+    for (i = 0; i < up.len && i < 6000; i++) {
+        if (up.buf[i] != 'S') {
+            break;
+        }
+    }
+    T_CHECK_EQ(i, 6000);
+
+    T_CHECK_EQ(dpicore_stop(core), 0);
+    dpicore_destroy(core);
+}
+
 int test_socks5_suite(void) {
     T_SUITE_BEGIN("socks5");
     test_greeting();
@@ -204,5 +383,6 @@ int test_socks5_suite(void) {
     test_request_ipv6();
     test_request_errors();
     test_reply();
+    test_socks_listener_pipelined();
     return g_failures;
 }

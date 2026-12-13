@@ -589,8 +589,18 @@ static void test_lifecycle(void) {
         upd.enable_socks = false;
         upd.enable_pac = false;
         dpi_config_set_bind_addr(&upd, "0.0.0.0");
+        upd.verbose = true;
         T_CHECK_EQ(dpicore_update_config(core, &upd), 0);
-        sleep_ms_test(100);
+        /* Poll until the posted update is applied (verbose flips), so the
+         * identity assertions below cannot pass vacuously pre-apply. */
+        {
+            uint64_t deadline = dpi_now_ms() + 3000;
+
+            while (!core->cfg.verbose && dpi_now_ms() < deadline) {
+                sleep_ms_test(5);
+            }
+            T_CHECK(core->cfg.verbose);
+        }
         T_CHECK_EQ(dpicore_http_port(core), http_port);
         T_CHECK(core->cfg.enable_http);
         T_CHECK(strcmp(core->cfg.bind_addr, "127.0.0.1") == 0);

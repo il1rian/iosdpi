@@ -52,6 +52,8 @@ struct dpicore {
     pthread_mutex_t stats_lock;
     pthread_mutex_t callback_lock; /* protects DoH callback + DNS handle */
     pthread_mutex_t cfg_lock;      /* serializes cfg assignment vs identity reads in update_config/getters */
+    pthread_mutex_t lifecycle_lock; /* serializes start/stop/destroy transitions */
+    pthread_mutex_t update_lock;   /* serializes concurrent update_config calls */
 
     struct dpi_loop *loop;
     struct dpi_dns *dns;
@@ -262,6 +264,7 @@ typedef struct dpi_desync_plan {
     bool use_ttl;
     uint8_t low_ttl;
     bool use_oob;         /* inject one MSG_OOB byte before segment 0    */
+    bool transformed;     /* a Stage A rewrite actually changed the bytes */
 } dpi_desync_plan_t;
 
 /*

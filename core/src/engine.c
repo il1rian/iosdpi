@@ -1227,6 +1227,8 @@ dpicore_t *dpicore_create(const dpi_config_t *cfg, dpi_log_fn log_fn,
     pthread_mutex_init(&core->stats_lock, NULL);
     pthread_mutex_init(&core->callback_lock, NULL);
     pthread_mutex_init(&core->cfg_lock, NULL);
+    pthread_mutex_init(&core->lifecycle_lock, NULL);
+    pthread_mutex_init(&core->update_lock, NULL);
     atomic_init(&core->running, 0);
     atomic_init(&core->stop_requested, 0);
     core->started_once = 0;
@@ -1262,7 +1264,7 @@ static void core_teardown(struct dpicore *core) {
     }
 }
 
-int dpicore_start(dpicore_t *core) {
+static int dpicore_start_impl(dpicore_t *core) {
     int rc;
     dpi_dns_t *dns = NULL;
 
@@ -1324,14 +1326,14 @@ int dpicore_start(dpicore_t *core) {
     core->stats.start_unix = (uint64_t)time(NULL);
 
     atomic_store(&core->running, 1);
+    core->started_once = 1;
     rc = pthread_create(&core->thread, NULL, engine_thread_main, core);
     if (rc != 0) {
         atomic_store(&core->running, 0);
+        core->started_once = 0;
         rc = -rc;
         goto fail;
     }
-
-    core->started_once = 1;
     DPI_LOG(core, DPI_LOG_INFO, "dpicore started (http=%u socks=%u pac=%u)",
             (unsigned)core->cfg.http_port, (unsigned)core->cfg.socks_port,
             (unsigned)core->cfg.pac_port);
@@ -1340,10 +1342,23 @@ int dpicore_start(dpicore_t *core) {
 fail:
     core_teardown(core);
     atomic_store(&core->running, 0);
+    core->started_once = 0;
     return rc != 0 ? rc : -EIO;
 }
 
-int dpicore_stop(dpicore_t *core) {
+int dpicore_start(dpicore_t *core) {
+    int rc;
+
+    if (core == NULL) {
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&core->lifecycle_lock);
+    rc = dpicore_start_impl(core);
+    pthread_mutex_unlock(&core->lifecycle_lock);
+    return rc;
+}
+
+static int dpicore_stop_impl(dpicore_t *core) {
     if (core == NULL) {
         return -EINVAL;
     }
@@ -1368,6 +1383,28 @@ int dpicore_stop(dpicore_t *core) {
     return 0;
 }
 
+int dpicore_stop(dpicore_t *core) {
+    int rc;
+
+    if (core == NULL) {
+        return -EINVAL;
+    }
+    if (core->started_once && pthread_equal(pthread_self(), core->thread)) {
+        /* Engine-thread stop is request-only and must not take the
+         * lifecycle lock: another thread may hold it while joining us,
+         * and blocking here would deadlock that join. */
+        if (atomic_exchange(&core->stop_requested, 1) == 0 &&
+            core->loop != NULL) {
+            dpi_loop_stop(core->loop);
+        }
+        return 0;
+    }
+    pthread_mutex_lock(&core->lifecycle_lock);
+    rc = dpicore_stop_impl(core);
+    pthread_mutex_unlock(&core->lifecycle_lock);
+    return rc;
+}
+
 struct cfg_update {
     dpi_config_t cfg;
     struct dpicore *core;
@@ -1382,7 +1419,8 @@ static void apply_cfg_update(void *user) {
     pthread_mutex_unlock(&u->core->cfg_lock);
 }
 
-int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
+static int dpicore_update_config_impl(dpicore_t *core,
+                                      const dpi_config_t *cfg) {
     dpi_config_t copy;
     struct cfg_update *u;
 
@@ -1440,6 +1478,21 @@ int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
     return 0;
 }
 
+int dpicore_update_config(dpicore_t *core, const dpi_config_t *cfg) {
+    int rc;
+
+    if (core == NULL || cfg == NULL) {
+        return -EINVAL;
+    }
+    /* Serialize concurrent updates so the DNS change (applied under
+     * callback_lock inside) and the posted cfg task stay in the same
+     * order for every caller. */
+    pthread_mutex_lock(&core->update_lock);
+    rc = dpicore_update_config_impl(core, cfg);
+    pthread_mutex_unlock(&core->update_lock);
+    return rc;
+}
+
 int dpicore_get_stats(dpicore_t *core, dpi_stats_t *out) {
     if (core == NULL || out == NULL) {
         return -EINVAL;
@@ -1454,10 +1507,22 @@ void dpicore_destroy(dpicore_t *core) {
     if (core == NULL) {
         return;
     }
+    if (core->started_once && pthread_equal(pthread_self(), core->thread)) {
+        /* Destroying from the engine thread would free the core under
+         * the still-running loop: refuse (leak) instead of UAF. Stop
+         * from another thread first, then destroy. */
+        DPI_LOG(core, DPI_LOG_ERROR,
+                "dpicore_destroy called from engine thread; refusing");
+        return;
+    }
     (void)dpicore_stop(core);
+    pthread_mutex_lock(&core->lifecycle_lock);
     pthread_mutex_destroy(&core->callback_lock);
     pthread_mutex_destroy(&core->cfg_lock);
     pthread_mutex_destroy(&core->stats_lock);
+    pthread_mutex_destroy(&core->update_lock);
+    pthread_mutex_unlock(&core->lifecycle_lock);
+    pthread_mutex_destroy(&core->lifecycle_lock);
     free(core);
 }
 
@@ -1678,6 +1743,7 @@ struct tunnel {
     int active;
     int delay_satisfied;   /* current segment's delay has been waited for */
     size_t staged_source_len;
+    uint64_t initial_deadline_ms; /* absolute WAIT_INITIAL deadline */
 };
 
 static void tunnel_close(struct tunnel *t);
@@ -1858,6 +1924,30 @@ static void tunnel_initial_timeout_cb(void *user) {
         return;
     }
     if (t->state == T_WAIT_INITIAL) {
+        uint64_t now = dpi_now_ms();
+
+        if (now < t->initial_deadline_ms) {
+            /* Fired early (timer granularity): re-arm for the remainder so
+             * trickled bytes cannot extend the wait past the deadline. */
+            t->timer = dpi_timer_add(t->loop,
+                                     (uint32_t)(t->initial_deadline_ms - now),
+                                     tunnel_initial_timeout_cb, t);
+            return;
+        }
+        if (t->c2s.len == 0) {
+            /* No client bytes yet: wait another window for the first
+             * payload (still desync-staged when it arrives). The idle
+             * timer bounds the total wait. Buffered partial bytes, by
+             * contrast, are force-decided at the deadline below so a
+             * slow-drip client cannot hold the tunnel indefinitely. */
+            uint32_t ms = t->core->cfg.initial_wait_ms;
+            if (ms == 0) {
+                ms = 120;
+            }
+            t->initial_deadline_ms = now + ms;
+            t->timer = dpi_timer_add(t->loop, ms, tunnel_initial_timeout_cb, t);
+            return;
+        }
         tunnel_try_decide(t, 1);
     }
 }
@@ -1914,6 +2004,8 @@ static void tunnel_on_connect_ready(dpi_loop_t *loop, int fd, uint32_t events,
 
     tunnel_touch_real(t);
     initial_ms = t->core->cfg.initial_wait_ms;
+    t->initial_deadline_ms =
+        dpi_now_ms() + (initial_ms > 0 ? initial_ms : 120u);
     if (initial_ms > 0) {
         t->timer = dpi_timer_add(t->loop, initial_ms, tunnel_initial_timeout_cb, t);
     }
@@ -2005,7 +2097,9 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
         }
     }
 
-    interesting = t->plan.nseg > 1 || t->plan.kind != DPI_PAYLOAD_RAW;
+    /* Honest accounting: kind is set by sniffing alone, so only count a
+     * desync when a Stage A rewrite changed bytes or Stage B segmented. */
+    interesting = t->plan.nseg > 1 || t->plan.transformed;
     if (interesting) {
         DPI_STAT_INC(t->core, desync_applied);
     }
@@ -2091,8 +2185,17 @@ static void tunnel_staged_timer_cb(void *user) {
 static void tunnel_restore_ttl(struct tunnel *t) {
     if (t->ttl_low_active) {
         if (t->ttl_saved) {
-            (void)dpi_sock_restore_ttl(t->sfd, t->ttl_orig, t->ttl_level,
-                                       t->ttl_opt);
+            int rc = dpi_sock_restore_ttl(t->sfd, t->ttl_orig, t->ttl_level,
+                                          t->ttl_opt);
+            if (rc != 0) {
+                /* Keep the low TTL marked active so a later segment (or
+                 * staged finish) retries the restore instead of silently
+                 * relaying the rest of the connection at TTL 1-6. */
+                DPI_LOG(t->core, DPI_LOG_WARN,
+                        "tunnel %s:%u TTL restore failed: %s", t->host,
+                        (unsigned)t->port, strerror(-rc));
+                return;
+            }
         }
         t->ttl_low_active = 0;
         t->ttl_saved = 0;
@@ -2164,14 +2267,20 @@ static void tunnel_staged_next(struct tunnel *t) {
                     int orig = 0;
                     int level = 0;
                     int opt = 0;
-                    if (dpi_sock_set_low_ttl(t->sfd, t->plan.low_ttl, &orig,
-                                             &level, &opt) == 0) {
+                    int rc;
+                    rc = dpi_sock_set_low_ttl(t->sfd, t->plan.low_ttl, &orig,
+                                              &level, &opt);
+                    if (rc == 0) {
                         t->ttl_saved = 1;
                         t->ttl_orig = orig;
                         t->ttl_level = level;
                         t->ttl_opt = opt;
                         t->ttl_low_active = 1;
                         DPI_STAT_INC(t->core, ttl_disorder_applied);
+                    } else {
+                        DPI_LOG(t->core, DPI_LOG_DEBUG,
+                                "tunnel %s:%u low TTL set failed: %s", t->host,
+                                (unsigned)t->port, strerror(-rc));
                     }
                 }
             } else if (t->ttl_low_active) {
@@ -2182,7 +2291,12 @@ static void tunnel_staged_next(struct tunnel *t) {
 #ifdef MSG_OOB
                 char b = 0;
                 ssize_t n = send(t->sfd, &b, 1, MSG_OOB | tunnel_send_flags());
-                (void)n;
+
+                if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                    DPI_LOG(t->core, DPI_LOG_DEBUG,
+                            "tunnel %s:%u MSG_OOB inject failed: %s", t->host,
+                            (unsigned)t->port, strerror(errno));
+                }
 #endif
             }
         }
@@ -2536,7 +2650,8 @@ static int tunnel_case_eq(const uint8_t *p, const char *lit, size_t n) {
  * Returns 0 on rewrite, -1 when the line is not an absolute-URI request.
  */
 static int tunnel_rewrite_line(uint8_t *p, size_t len, size_t start,
-                               size_t line_end, size_t *new_line_len,
+                               size_t line_end, const char *expect_host,
+                               uint16_t expect_port, size_t *new_line_len,
                                size_t *new_total) {
     char tmp[DPI_MAX_PATH_LEN + 64];
     size_t mlen;
@@ -2595,6 +2710,62 @@ static int tunnel_rewrite_line(uint8_t *p, size_t len, size_t start,
             return -1;
         }
     }
+    if (expect_host != NULL) {
+        /* Only rewrite requests addressed to this tunnel's own origin;
+         * anything else must not be silently served by the first origin. */
+        const uint8_t *hstart = p + astart;
+        size_t hlen = aend - astart;
+        size_t after = aend;
+        uint32_t aport = 80;
+
+        if (hlen > 0 && hstart[0] == '[') {
+            size_t j = 1;
+
+            while (j < hlen && hstart[j] != ']') {
+                j++;
+            }
+            if (j >= hlen) {
+                return -1;
+            }
+            hstart += 1;
+            hlen = j - 1;
+            after = astart + j + 1;
+            if (after < aend && p[after] != ':') {
+                return -1;
+            }
+        } else {
+            size_t j = 0;
+
+            while (j < hlen && hstart[j] != ':') {
+                j++;
+            }
+            hlen = j;
+            after = astart + j;
+        }
+        if (after < aend) {
+            size_t j = after + 1;
+            uint32_t v = 0;
+
+            if (j >= aend) {
+                return -1;
+            }
+            for (; j < aend; j++) {
+                if (p[j] < '0' || p[j] > '9') {
+                    return -1;
+                }
+                v = v * 10u + (uint32_t)(p[j] - '0');
+                if (v > 65535u) {
+                    return -1;
+                }
+            }
+            aport = v;
+        }
+        if (aport != (uint32_t)expect_port ||
+            hlen != strlen(expect_host) ||
+            !tunnel_case_eq(hstart, expect_host, hlen)) {
+            return -1;
+        }
+    }
 
     pos = 0;
     memcpy(tmp + pos, p + start, mlen);
@@ -2634,9 +2805,62 @@ static int tunnel_rewrite_line(uint8_t *p, size_t len, size_t start,
     }
     memmove(p + start + pos + 2, p + line_end + 2, len - line_end - 2);
     memcpy(p + start, tmp, pos);
+    p[start + pos] = '\r';
+    p[start + pos + 1] = '\n';
 
     *new_line_len = pos;
     *new_total = len - delta;
+    return 0;
+}
+
+/* True when the header block in [from, to) advertises a body
+ * (Content-Length > 0 or Transfer-Encoding). The pending rewriter has no
+ * body-framing state, so it must never scan past a body-bearing request:
+ * what follows its headers is body bytes, not a request line. */
+static int tunnel_header_has_body(const uint8_t *p, size_t from, size_t to) {
+    size_t pos = from;
+
+    while (pos < to) {
+        size_t le = tunnel_find_crlf(p, to, pos);
+        size_t colon;
+        size_t nlen;
+
+        if (le == SIZE_MAX || le == pos) {
+            break;
+        }
+        if (p[pos] == ' ' || p[pos] == '\t') {
+            pos = le + 2;
+            continue;
+        }
+        colon = pos;
+        while (colon < le && p[colon] != ':') {
+            colon++;
+        }
+        if (colon < le) {
+            nlen = colon - pos;
+            if (nlen == 17 && tunnel_case_eq(p + pos, "transfer-encoding", 17)) {
+                return 1;
+            }
+            if (nlen == 14 && tunnel_case_eq(p + pos, "content-length", 14)) {
+                size_t v = colon + 1;
+                long val = 0;
+                int any = 0;
+
+                while (v < le && (p[v] == ' ' || p[v] == '\t')) {
+                    v++;
+                }
+                while (v < le && p[v] >= '0' && p[v] <= '9') {
+                    val = val * 10 + (p[v] - '0');
+                    any = 1;
+                    v++;
+                }
+                if (any && val > 0) {
+                    return 1;
+                }
+            }
+        }
+        pos = le + 2;
+    }
     return 0;
 }
 
@@ -2655,13 +2879,17 @@ static void tunnel_http_rewrite_pending(struct tunnel *t) {
         {
             size_t nl = 0;
             size_t total = 0;
-            if (tunnel_rewrite_line(t->c2s.p, t->c2s.len, pos, le, &nl, &total) == 0) {
+            if (tunnel_rewrite_line(t->c2s.p, t->c2s.len, pos, le, t->host,
+                                    t->port, &nl, &total) == 0) {
                 t->c2s.len = total;
                 line_len = nl;
             }
         }
         hdr = tunnel_find_crlfcrlf(t->c2s.p, t->c2s.len, pos + line_len + 2);
         if (hdr == SIZE_MAX) {
+            break;
+        }
+        if (tunnel_header_has_body(t->c2s.p, pos + line_len + 2, hdr)) {
             break;
         }
         pos = hdr + 4;
@@ -2748,7 +2976,16 @@ static void tunnel_on_server_io(dpi_loop_t *loop, int fd, uint32_t events,
                 return;
             }
             if (t->s_eof) {
-                tunnel_close(t);
+                /* Server-first protocols (banner/greeting then FIN) must
+                 * not lose buffered response bytes: force the initial
+                 * decision, then let relay flush s2c and half-close. */
+                if (t->c2s.len > 0) {
+                    tunnel_try_decide(t, 1);
+                } else if (t->s2c.len > 0) {
+                    tunnel_decide(t, NULL, 0);
+                } else {
+                    tunnel_close(t);
+                }
             }
         }
         return;

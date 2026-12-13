@@ -134,7 +134,12 @@ static size_t pac_build_body(const dpi_config_t *cfg, char *body, size_t cap) {
                                    "  if (dnsDomainIs(host, \".%s\") || host == "
                                    "\"%s\") return \"DIRECT\";\n",
                                    escaped, escaped) != 0) {
-                        break;
+                        /* Never serve a silently truncated rule list: signal
+                         * failure so the listener answers 500 instead of a
+                         * partial 200 PAC. (Invalid/over-long single entries
+                         * are skipped above: they can never match a host.) */
+                        body[0] = '\0';
+                        return 0;
                     }
                 }
             }
@@ -369,6 +374,9 @@ static void pac_on_io(dpi_loop_t *loop, int fd, uint32_t events, void *user) {
             if (dpi_buf_append(&c->in, tmp, (size_t)n) != 0) {
                 pac_close_conn(c);
                 return;
+            }
+            if (find_header_end(c->in.p, c->in.len) != SIZE_MAX) {
+                break;
             }
             continue;
         }

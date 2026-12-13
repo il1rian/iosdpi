@@ -1077,6 +1077,11 @@ static int udp_exchange(const struct sockaddr_storage *server,
                 return -e;
             }
         }
+        if (r < 2 || (uint16_t)(((uint16_t)resp[0] << 8) | resp[1]) != id) {
+            /* Stray/mismatched datagram: keep waiting for ours until the
+             * deadline instead of failing this qtype outright. */
+            continue;
+        }
         *resp_len = (size_t)r;
         *resp_id = id;
         close(fd);

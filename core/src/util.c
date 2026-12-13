@@ -243,9 +243,10 @@ void dpi_close(int fd) {
     if (fd < 0) {
         return;
     }
-    while (close(fd) < 0 && errno == EINTR) {
-        /* retry */
-    }
+    /* Do not retry on EINTR: on Linux/macOS an interrupted close has
+     * usually already released the fd, and retrying could close an
+     * unrelated fd that reused the number in the meantime. */
+    (void)close(fd);
 }
 
 int dpi_make_listener(const char *addr, uint16_t port, int backlog,

@@ -247,8 +247,49 @@ int dpi_http_parse_request(const uint8_t *buf, size_t len,
     out->is_connect = false;
     out->absolute_uri = false;
 
+    /* Validate header field syntax: every non-continuation line must be
+     * `name:value` with no whitespace in the field name. Malformed lines
+     * that slip past here would be forwarded alongside a synthesized Host
+     * and parsed differently by tolerant origins. (Duplicate Host /
+     * Content-Length fields are neutralized by the rewriter instead.) */
+    {
+        size_t pos = line_end + 2;
+        size_t limit = hdr_end - 2;
+
+        while (pos < limit) {
+            size_t le = find_crlf(buf, limit, pos);
+            size_t colon;
+            size_t k;
+
+            if (le == SIZE_MAX || le > limit) {
+                return -EPROTO;
+            }
+            if (le == pos) {
+                break;
+            }
+            if (buf[pos] == ' ' || buf[pos] == '\t') {
+                pos = le + 2;
+                continue;
+            }
+            colon = pos;
+            while (colon < le && buf[colon] != ':') {
+                colon++;
+            }
+            if (colon == le || colon == pos) {
+                return -EPROTO;
+            }
+            for (k = pos; k < colon; k++) {
+                if (buf[k] <= 0x20 || buf[k] == 0x7f) {
+                    return -EPROTO;
+                }
+            }
+            pos = le + 2;
+        }
+    }
+
     if (strcmp(out->method, "CONNECT") == 0) {
-        if (target[0] == '/' || strstr(target, "://") != NULL) {
+        if (target[0] == '/' || strstr(target, "://") != NULL ||
+            strpbrk(target, "@?#") != NULL) {
             return -EPROTO;
         }
         if (dpi_parse_hostport(target, out->host, sizeof(out->host), &out->port,
@@ -331,6 +372,7 @@ int dpi_http_rewrite_request(const uint8_t *buf, size_t len,
     size_t pos;
     size_t le;
     int host_seen = 0;
+    int cl_seen = 0;
     int drop_cont = 0;
     int rc = 0;
 
@@ -389,15 +431,36 @@ int dpi_http_rewrite_request(const uint8_t *buf, size_t len,
             colon++;
         }
         if (colon == le) {
-            drop_cont = 0;
-            rc = dpi_buf_append(&b, buf + pos, le + 2 - pos);
-            if (rc != 0) {
-                goto done;
-            }
-        } else if (colon - pos == 16 &&
-                   ci_equal(buf + pos, "proxy-connection", 16)) {
+            /* Malformed field line (no colon): drop it instead of forwarding
+             * a line tolerant origins may parse differently. */
             drop_cont = 1;
-        } else if (colon - pos == 4 && ci_equal(buf + pos, "host", 4)) {
+        } else {
+            size_t name_end = colon;
+
+            while (name_end > pos &&
+                   (buf[name_end - 1] == ' ' || buf[name_end - 1] == '\t')) {
+                name_end--;
+            }
+            if (name_end - pos == 16 &&
+                ci_equal(buf + pos, "proxy-connection", 16)) {
+                drop_cont = 1;
+            } else if (name_end - pos == 19 &&
+                       ci_equal(buf + pos, "proxy-authorization", 19)) {
+                /* Credentials meant for the proxy must not leak to origins. */
+                drop_cont = 1;
+            } else if (name_end - pos == 14 &&
+                       ci_equal(buf + pos, "content-length", 14)) {
+                if (cl_seen) {
+                    drop_cont = 1;
+                } else {
+                    cl_seen = 1;
+                    drop_cont = 0;
+                    rc = dpi_buf_append(&b, buf + pos, le + 2 - pos);
+                    if (rc != 0) {
+                        goto done;
+                    }
+                }
+            } else if (name_end - pos == 4 && ci_equal(buf + pos, "host", 4)) {
             if (req->absolute_uri) {
                 /* Absolute-form authority is authoritative. Drop every
                  * client Host field and its obsolete folded continuations. */
@@ -413,11 +476,12 @@ int dpi_http_rewrite_request(const uint8_t *buf, size_t len,
                     goto done;
                 }
             }
-        } else {
-            drop_cont = 0;
-            rc = dpi_buf_append(&b, buf + pos, le + 2 - pos);
-            if (rc != 0) {
-                goto done;
+            } else {
+                drop_cont = 0;
+                rc = dpi_buf_append(&b, buf + pos, le + 2 - pos);
+                if (rc != 0) {
+                    goto done;
+                }
             }
         }
         pos = le + 2;
@@ -676,6 +740,12 @@ static void http_handle_request(struct http_conn *c) {
             return;
         }
 
+        /* Same handoff invariant as http_start_tunnel: unregister the fd
+         * BEFORE dpi_tunnel_start so no loop event can dispatch http_on_io
+         * on the freed connection while the upstream connect is pending. */
+        if (c->core->loop != NULL && c->fd >= 0) {
+            (void)dpi_loop_del(c->core->loop, c->fd);
+        }
         rc2 = dpi_tunnel_start(c->core, c->fd, c->req.host, c->req.port, pre.p,
                                pre.len, DPI_TUNNEL_PLAIN_HTTP);
         dpi_buf_free(&pre);
@@ -735,6 +805,12 @@ static void http_on_io(dpi_loop_t *loop, int fd, uint32_t events, void *user) {
             if (dpi_buf_append(&c->in, tmp, (size_t)n) != 0) {
                 http_fail(c, 500, "Internal Server Error");
                 return;
+            }
+            /* Stop reading once the header block is complete: an in-flight
+             * body larger than the remaining cap must stay in the kernel
+             * socket buffer for the tunnel instead of tripping the cap. */
+            if (find_header_end(c->in.p, c->in.len) != SIZE_MAX) {
+                break;
             }
             continue;
         }

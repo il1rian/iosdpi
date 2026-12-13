@@ -137,7 +137,8 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
 - **PAC hardcodes loopback**: fallback is `PROXY 127.0.0.1:<http_port>; DIRECT`
   regardless of `bind_addr`. App always binds `127.0.0.1`, forces all listeners
   on; LAN bind is C-API/test-only.
-- **Custom inherits bits**: Custom tuning has no record-split/TCP/TTL toggles;
+- **Custom inherits bits**: Custom tuning has no record-split/TCP/TTL toggles
+  (the inherited bits are shown read-only On/Off in Features + import preview);
   Custom uses `strategyFlags` left by last preset/`mirror()`.
   `ShareableConfig` carries those 3 bits explicitly — keep in sync.
 - **Persistence**: only ports (1024–65535, distinct), DNS provider/custom,
@@ -170,8 +171,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   the TTL fast-retransmit tail (storage cap `DPI_MAX_DESYNC_CHUNKS` = 12).
 - **Origin-form rejected**: parser accepts origin-form via `Host:`, listener
   400s it. Only CONNECT + absolute-URI tunnel. `https://` absolute-URI → 400.
-- **Stats approximate**: `tls_rec_split_applied` = flag+TLS (pre-send),
-  `desync_applied` = any non-raw plan, bytes flushed to core stats at close.
+- **Stats approximate**: `tls_rec_split_applied` = staged buffer actually
+  contains >1 TLS record, `desync_applied` = Stage A transform or >1 segment
+  (sniffed kind alone does not count), bytes flushed to core stats at close.
 - **Single-socket listeners**: first bindable `getaddrinfo` entry only
   (`IPV6_V6ONLY` for v6); no dual-stack.
 - **Locked contracts**: never reorder preset/strategy raw values, no OS headers

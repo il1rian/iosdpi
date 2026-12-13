@@ -527,16 +527,47 @@ static void test_config(void) {
 /* Lifecycle invariants                                               */
 /* ================================================================== */
 
+/* Portable two-thread rendezvous (Darwin has no pthread_barrier_*):
+ * both threads block until the second arrival releases both. */
+struct test_barrier {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int arrived;
+};
+
+static void test_barrier_init(struct test_barrier *b) {
+    pthread_mutex_init(&b->lock, NULL);
+    pthread_cond_init(&b->cond, NULL);
+    b->arrived = 0;
+}
+
+static void test_barrier_wait(struct test_barrier *b) {
+    pthread_mutex_lock(&b->lock);
+    if (++b->arrived >= 2) {
+        pthread_cond_broadcast(&b->cond);
+    } else {
+        while (b->arrived < 2) {
+            pthread_cond_wait(&b->cond, &b->lock);
+        }
+    }
+    pthread_mutex_unlock(&b->lock);
+}
+
+static void test_barrier_destroy(struct test_barrier *b) {
+    pthread_mutex_destroy(&b->lock);
+    pthread_cond_destroy(&b->cond);
+}
+
 struct conc_stop_ctx {
     dpicore_t *core;
-    pthread_barrier_t *barrier;
+    struct test_barrier *barrier;
     int rc;
 };
 
 static void *conc_stop_main(void *arg) {
     struct conc_stop_ctx *c = (struct conc_stop_ctx *)arg;
 
-    (void)pthread_barrier_wait(c->barrier);
+    test_barrier_wait(c->barrier);
     c->rc = dpicore_stop(c->core);
     return NULL;
 }
@@ -657,7 +688,7 @@ static void test_lifecycle(void) {
 
     /* Concurrent double-stop must join/teardown exactly once. */
     for (iter = 0; iter < 30; iter++) {
-        pthread_barrier_t barrier;
+        struct test_barrier barrier;
         struct conc_stop_ctx a;
         struct conc_stop_ctx b;
         pthread_t ta;
@@ -673,7 +704,7 @@ static void test_lifecycle(void) {
             continue;
         }
         T_CHECK_EQ(dpicore_start(core), 0);
-        (void)pthread_barrier_init(&barrier, NULL, 2);
+        test_barrier_init(&barrier);
         a.core = core;
         a.barrier = &barrier;
         a.rc = -999;
@@ -684,7 +715,7 @@ static void test_lifecycle(void) {
         T_CHECK_EQ(pthread_create(&tb, NULL, conc_stop_main, &b), 0);
         pthread_join(ta, NULL);
         pthread_join(tb, NULL);
-        (void)pthread_barrier_destroy(&barrier);
+        test_barrier_destroy(&barrier);
         T_CHECK_EQ(a.rc, 0);
         T_CHECK_EQ(b.rc, 0);
         dpicore_destroy(core);

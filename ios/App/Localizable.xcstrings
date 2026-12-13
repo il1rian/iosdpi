@@ -525,6 +525,34 @@
         }
       }
     },
+    "Aggressive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggressive"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Агрессивный"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "积极"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agresif"
+          }
+        }
+      }
+    },
     "All listeners bind to 127.0.0.1 only.": {
       "localizations": {
         "en": {
@@ -1389,6 +1417,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Özel (%@)"
+          }
+        }
+      }
+    },
+    "Custom (invalid)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom (invalid)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom (недопустимо)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义（无效）"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Özel (geçersiz)"
           }
         }
       }
@@ -3001,6 +3057,34 @@
         }
       }
     },
+    "None": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yok"
+          }
+        }
+      }
+    },
     "OK": {
       "localizations": {
         "en": {
@@ -3057,6 +3141,34 @@
         }
       }
     },
+    "Off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выкл."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kapalı"
+          }
+        }
+      }
+    },
     "Offsets and padding": {
       "localizations": {
         "en": {
@@ -3081,6 +3193,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kaydırmalar ve dolgu"
+          }
+        }
+      }
+    },
+    "On": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вкл."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Açık"
           }
         }
       }
@@ -3277,6 +3417,62 @@
           "stringUnit": {
             "state": "translated",
             "value": "PAC atlama listesi"
+          }
+        }
+      }
+    },
+    "PAC bypass list cannot contain line breaks or control characters.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC bypass list cannot contain line breaks or control characters."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Список обхода PAC не может содержать переводов строк или управляющих символов."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC 绕过列表不能包含换行符或控制字符。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC atlama listesi satır sonu veya kontrol karakteri içeremez."
+          }
+        }
+      }
+    },
+    "PAC bypass list is too long (max 511 characters).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC bypass list is too long (max 511 characters)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Список обхода PAC слишком длинный (макс. 511 символов)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC 绕过列表太长（最大 511 个字符）。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC atlama listesi çok uzun (en fazla 511 karakter)."
           }
         }
       }
@@ -5037,6 +5233,34 @@
         }
       }
     },
+    "TCP split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP split"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разделение TCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP 拆分"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP Bölme"
+          }
+        }
+      }
+    },
     "TCP split count is clamped by the core to 8 chunks. TLS record count splits the ClientHello into 2–4 valid records.": {
       "localizations": {
         "en": {
@@ -5149,6 +5373,34 @@
         }
       }
     },
+    "TLS + TCP Split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS + TCP Split"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS + TCP разделение"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS + TCP 拆分"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS + TCP Bölme"
+          }
+        }
+      }
+    },
     "TLS ClientHello padding": {
       "localizations": {
         "en": {
@@ -5173,6 +5425,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "TLS ClientHello dolgusu"
+          }
+        }
+      }
+    },
+    "TLS Record Split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS Record Split"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разделение TLS-записей"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS 记录拆分"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS Kayıt Bölme"
           }
         }
       }
@@ -5233,6 +5513,34 @@
         }
       }
     },
+    "TLS record split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS record split"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разделение TLS-записей"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS 记录拆分"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TLS Kayıt Bölme"
+          }
+        }
+      }
+    },
     "TTL": {
       "localizations": {
         "en": {
@@ -5261,6 +5569,34 @@
         }
       }
     },
+    "TTL Disorder + Fast Retransmit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL Disorder + Fast Retransmit"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Беспорядок TTL + быстрая повторная передача"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL 扰序 + 快速重传"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL Düzensizliği + Hızlı Yeniden İletim"
+          }
+        }
+      }
+    },
     "TTL delay: %lld ms": {
       "localizations": {
         "en": {
@@ -5285,6 +5621,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "TTL gecikmesi: %lld ms"
+          }
+        }
+      }
+    },
+    "TTL disorder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL disorder"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Беспорядок TTL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL 扰序"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTL Düzensizliği"
           }
         }
       }
@@ -5509,6 +5873,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Proxy'yi etkinleştirmeden önce motor çalışıyor olmalıdır. Motor durmuşken proxy etkinse Safari bir bağlantı hatası gösterir."
+          }
+        }
+      }
+    },
+    "The last three rows are inherited from the last preset you picked and cannot be changed here; the split steppers above only take effect when the matching row is on.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The last three rows are inherited from the last preset you picked and cannot be changed here; the split steppers above only take effect when the matching row is on."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Последние три строки наследуются от последнего выбранного пресета и здесь не изменяются; шаговые регуляторы разделения выше работают только когда соответствующая строка включена."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最后三行继承自上次选择的预设，无法在此更改；上方的拆分步进器仅在对应行为开启时生效。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son üç satır seçtiğiniz son hazır ayardan devralınır ve burada değiştirilemez; yukarıdaki bölme basamakları yalnızca karşılık gelen satır açıkken etkili olur."
           }
         }
       }

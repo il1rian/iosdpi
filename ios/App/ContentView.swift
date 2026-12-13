@@ -98,8 +98,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var failureBanner: some View {
-        if model.statusText.localizedCaseInsensitiveContains("failed") ||
-           model.statusText.localizedCaseInsensitiveContains("error") {
+        if model.hasStatusError && !model.isRunning {
             Section {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -158,8 +157,8 @@ struct ContentView: View {
 
     private var statusColor: Color {
         if model.isTransitioning { return .orange }
+        if model.hasStatusError { return .red }
         if model.isRunning { return .green }
-        if model.statusText.localizedCaseInsensitiveContains("failed") { return .red }
         return .secondary
     }
 
@@ -303,6 +302,7 @@ struct ContentView: View {
         } footer: {
             Text("Preset changes are applied to the running engine immediately. Saving custom tuning restarts it so listener ports can change.")
         }
+        .disabled(model.isTransitioning)
     }
 
     // MARK: - DNS
@@ -373,6 +373,7 @@ struct ContentView: View {
         } footer: {
             Text("Encrypted DoH or custom-port UDP DNS bypasses ISP port-53 blocking. Switching DNS flushes the cache immediately.")
         }
+        .disabled(model.isTransitioning || model.isTesting)
     }
 
     private func selectDNSProvider(_ provider: DNSProvider) {
@@ -386,6 +387,9 @@ struct ContentView: View {
                 model.selectDNSProvider(.custom)
                 showToast("Custom DNS applied")
             } else {
+                // Surface why the stored custom value is not active
+                // instead of silently focusing an unexplained field.
+                customDNSError = DNSEndpointParser.validate(model.customDNSServer).errorMessage
                 dnsFieldFocused = true
             }
             return

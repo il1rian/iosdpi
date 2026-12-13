@@ -65,6 +65,23 @@ final class StrategyTester: ObservableObject {
             let rc = CoreBridge.shared.update(config: cfg)
             if rc != 0 {
                 onProgress(completed, total, String(localized: "\(preset.displayName): config update failed (\(rc))"))
+                // Probing now would attribute results to the wrong preset:
+                // record failures for this preset's URLs and move on.
+                for url in urls {
+                    if Task.isCancelled { break }
+                    let result = TestResult(
+                        preset: preset,
+                        url: url,
+                        passed: false,
+                        latencyMs: 0,
+                        errorText: String(localized: "Config update failed (\(rc))"),
+                        detail: ""
+                    )
+                    output.append(result)
+                    completed += 1
+                    onResult?(result)
+                }
+                continue
             }
 
             // Give the engine a moment to pick up the new strategy.

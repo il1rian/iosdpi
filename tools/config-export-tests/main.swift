@@ -177,6 +177,33 @@ do {
     check(false, "valid custom DNS threw \(error)")
 }
 
+// MARK: - Boundary acceptance
+
+do {
+    let c = try makeConfig(ttl: 6, tlsRecordCount: 4, initialWaitMs: 1000)
+        .validated(customDNSValidator: stubValidator)
+    check(c.ttl == 6 && c.tlsRecordCount == 4 && c.initialWaitMs == 1000,
+          "upper-bound TTL/TLS records/initial wait accepted")
+} catch {
+    check(false, "upper-bound TTL/TLS records/initial wait accepted (\(error))")
+}
+do {
+    let pac = String(repeating: "a", count: 511)
+    let c = try makeConfig(pacBypass: pac).validated(customDNSValidator: stubValidator)
+    check(c.pacBypass == pac, "511-byte PAC bypass accepted")
+} catch {
+    check(false, "511-byte PAC bypass accepted (\(error))")
+}
+do {
+    let c = try makeConfig(pacBypass: "quote\"and\\backslash.example")
+        .validated(customDNSValidator: stubValidator)
+    // Swift accepts quotes/backslashes by design; the C PAC escaper is
+    // responsible for neutralizing them (covered by test_pac.c).
+    check(c.pacBypass.contains("\""), "PAC bypass with quote/backslash accepted by Swift layer")
+} catch {
+    check(false, "PAC bypass with quote/backslash accepted by Swift layer (\(error))")
+}
+
 // MARK: - Rejection cases
 
 expectShareableError("empty input rejected") {
@@ -238,6 +265,21 @@ expectShareableError("invalid custom DNS rejected") {
 }
 expectShareableError("wrong-typed field rejected") {
     try ShareableConfig.decode("{\"version\":1,\"ttl\":\"high\"}", customDNSValidator: stubValidator)
+}
+expectShareableError("TLS record count above range rejected") {
+    try makeConfig(tlsRecordCount: 5).validated(customDNSValidator: stubValidator)
+}
+expectShareableError("initial wait below range rejected") {
+    try makeConfig(initialWaitMs: 9).validated(customDNSValidator: stubValidator)
+}
+expectShareableError("initial wait above range rejected") {
+    try makeConfig(initialWaitMs: 1001).validated(customDNSValidator: stubValidator)
+}
+expectShareableError("pad target above range rejected") {
+    try makeConfig(padTarget: 2049).validated(customDNSValidator: stubValidator)
+}
+expectShareableError("PAC bypass control character rejected") {
+    try makeConfig(pacBypass: "a\tb.example").validated(customDNSValidator: stubValidator)
 }
 
 print("")

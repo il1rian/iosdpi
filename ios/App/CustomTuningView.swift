@@ -123,13 +123,29 @@ struct CustomTuningView: View {
                     Text("Offsets and padding")
                 }
 
-                Section("Features") {
+                Section {
                     Toggle("TLS ClientHello padding", isOn: $padEnabled)
                     Toggle("Fast retransmit tail", isOn: $fastRetransmit)
                     Toggle("HTTP Host mixed case", isOn: $httpHostMixCase)
                     Toggle("HTTP Host extra space", isOn: $httpHostMixSpace)
                     Toggle("Inject MSG_OOB byte", isOn: $oobInject)
                     Toggle("Verbose logging", isOn: $verbose)
+                    strategyBitRow(
+                        title: String(localized: "TLS record split"),
+                        isOn: model.strategyBitsForSharing().tlsRecordSplit
+                    )
+                    strategyBitRow(
+                        title: String(localized: "TCP split"),
+                        isOn: model.strategyBitsForSharing().tcpSplit
+                    )
+                    strategyBitRow(
+                        title: String(localized: "TTL disorder"),
+                        isOn: model.strategyBitsForSharing().ttlDisorder
+                    )
+                } header: {
+                    Text("Features")
+                } footer: {
+                    Text("The last three rows are inherited from the last preset you picked and cannot be changed here; the split steppers above only take effect when the matching row is on.")
                 }
 
                 Section {
@@ -174,6 +190,12 @@ struct CustomTuningView: View {
                         .autocorrectionDisabled()
                         .submitLabel(.done)
                         .focused($focusedField, equals: .pacBypass)
+
+                    if let pacValidationError {
+                        Label(pacValidationError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 } header: {
                     Text("PAC bypass list")
                 } footer: {
@@ -279,7 +301,7 @@ struct CustomTuningView: View {
                     Button("Save") {
                         save()
                     }
-                    .disabled(validatedPorts == nil || dnsValidationError != nil || model.isTransitioning)
+                    .disabled(validatedPorts == nil || dnsValidationError != nil || pacValidationError != nil || model.isTransitioning)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -304,6 +326,31 @@ struct CustomTuningView: View {
     private var dnsValidationError: String? {
         guard dnsProvider == .custom else { return nil }
         return DNSEndpointParser.validate(customDNSServer).errorMessage
+    }
+
+    /// Mirrors ShareableConfig validation so an over-long or control-byte
+    /// PAC bypass list is rejected visibly instead of being silently
+    /// truncated by the C setter on Save.
+    private var pacValidationError: String? {
+        let trimmed = pacBypass.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.utf8.count > 511 {
+            return String(localized: "PAC bypass list is too long (max 511 characters).")
+        }
+        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+            return String(localized: "PAC bypass list cannot contain line breaks or control characters.")
+        }
+        return nil
+    }
+
+    private func strategyBitRow(title: String, isOn: Bool) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(isOn ? String(localized: "On") : String(localized: "Off"))
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Share configuration
@@ -563,6 +610,9 @@ private struct ConfigImportView: View {
                             title: String(localized: "Ports"),
                             value: String(localized: "HTTP \(config.httpPort) · SOCKS5 \(config.socksPort) · PAC \(config.pacPort)")
                         )
+                        previewRow(title: String(localized: "TLS record split"), value: config.tlsRecordSplit ? String(localized: "On") : String(localized: "Off"))
+                        previewRow(title: String(localized: "TCP split"), value: config.tcpSplit ? String(localized: "On") : String(localized: "Off"))
+                        previewRow(title: String(localized: "TTL disorder"), value: config.ttlDisorder ? String(localized: "On") : String(localized: "Off"))
                         previewRow(title: String(localized: "DNS"), value: dnsPreviewText(for: config))
                         if !config.pacBypass.isEmpty {
                             previewRow(title: String(localized: "PAC bypass"), value: config.pacBypass)

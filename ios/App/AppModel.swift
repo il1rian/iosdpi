@@ -14,10 +14,24 @@ enum Preset: Int, CaseIterable, Identifiable, Sendable {
 
     var id: Int { rawValue }
 
-    /// Comes straight from `dpi_preset_name()` so the UI and the engine can
-    /// never drift apart.
+    /// Localized preset names. The literals must match `dpi_preset_name()`
+    /// in engine.c exactly (validate-ios.py checks both); the C strings
+    /// stay the fallback reference.
     var displayName: String {
-        CoreBridge.shared.presetName(rawValue: rawValue)
+        switch self {
+        case .none:
+            return String(localized: "None")
+        case .tlsRecordSplit:
+            return String(localized: "TLS Record Split")
+        case .tlsTcpSplit:
+            return String(localized: "TLS + TCP Split")
+        case .ttlDisorderFast:
+            return String(localized: "TTL Disorder + Fast Retransmit")
+        case .aggressive:
+            return String(localized: "Aggressive")
+        case .custom:
+            return String(localized: "Custom")
+        }
     }
 }
 
@@ -66,6 +80,10 @@ final class AppModel: ObservableObject {
     @Published var isRunning = false
     @Published var isTransitioning = false
     @Published var statusText = String(localized: "Stopped")
+    /// True after a failed start/stop/restart/update. Drives the failure
+    /// banner and status dot without matching English substrings against
+    /// localized status text.
+    @Published private(set) var hasStatusError = false
 
     /// Listener ports. Persisted via UserDefaults; validated to 1024–65535 and distinct.
     @Published var httpPort: UInt16 = 8080 {
@@ -131,7 +149,15 @@ final class AppModel: ObservableObject {
     var dnsSummaryText: String {
         if dnsProvider == .custom {
             let trimmed = customDNSServer.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? String(localized: "Custom (not set)") : String(localized: "Custom (\(trimmed))")
+            if trimmed.isEmpty {
+                return String(localized: "Custom (not set)")
+            }
+            // An invalid stored value silently falls back to system DNS in
+            // `dnsServer`; the summary must not claim it is active.
+            if case .valid = DNSEndpointParser.validate(trimmed) {
+                return String(localized: "Custom (\(trimmed))")
+            }
+            return String(localized: "Custom (invalid)")
         }
         return dnsProvider.displayName
     }
@@ -170,6 +196,10 @@ final class AppModel: ObservableObject {
     private var keepAliveCancellables: Set<AnyCancellable> = []
     private var pollTask: Task<Void, Never>?
     private var testerTask: Task<Void, Never>?
+    /// True from run start until the tester task actually unwinds (its
+    /// final block). Cancellation clears UI state immediately, but a new
+    /// run must not overlap a still-probing cancelled task.
+    private var testerTaskActive = false
     private var activeTestID: UUID?
     private var restoreConfigAfterTest: dpi_config_t?
     private var isSceneBackgrounded = false
@@ -340,6 +370,11 @@ final class AppModel: ObservableObject {
            let parsedProvider = DNSProvider(rawValue: rawProvider) {
             if parsedProvider == .custom && customDNSServer.isEmpty {
                 dnsProvider = .system
+                if !savedCustom.isEmpty {
+                    CoreBridge.shared.note(
+                        "Stored custom DNS was invalid; using System Default DNS instead"
+                    )
+                }
             } else {
                 dnsProvider = parsedProvider
             }
@@ -404,6 +439,7 @@ final class AppModel: ObservableObject {
     func start() {
         guard !isRunning, !isTransitioning else { return }
         isTransitioning = true
+        hasStatusError = false
         statusText = String(localized: "Starting…")
         let config = buildConfig()
 
@@ -413,14 +449,10 @@ final class AppModel: ObservableObject {
             self.isTransitioning = false
             if rc == 0 {
                 self.isRunning = true
+                self.hasStatusError = false
                 self.statusText = String(localized: "Running")
                 self.refreshPorts()
-                let current = self.buildConfig()
-                if current.flags != config.flags ||
-                   current.preset != config.preset ||
-                   CoreBridge.shared.dnsServer(in: current) != CoreBridge.shared.dnsServer(in: config) {
-                    self.pushLiveConfig()
-                }
+                self.pushConfigIfDiverged(from: config)
                 if !self.isSceneBackgrounded {
                     self.startPolling()
                 }
@@ -433,6 +465,7 @@ final class AppModel: ObservableObject {
                 Haptics.notify(.success)
             } else {
                 self.isRunning = false
+                self.hasStatusError = true
                 self.statusText = String(localized: "Start failed: \(Self.errnoText(rc))")
                 CoreBridge.shared.note("Engine start failed: \(Self.errnoText(rc))")
                 Haptics.notify(.error)
@@ -444,6 +477,7 @@ final class AppModel: ObservableObject {
         guard isRunning, !isTransitioning else { return }
         cancelTesterForStateChange()
         isTransitioning = true
+        hasStatusError = false
         statusText = String(localized: "Stopping…")
         stopPolling()
 
@@ -455,10 +489,12 @@ final class AppModel: ObservableObject {
             self.resetStatsIfNeeded()
             self.stopKeepAlive()
             if rc == 0 {
+                self.hasStatusError = false
                 self.statusText = String(localized: "Stopped")
                 CoreBridge.shared.note("Engine stopped")
                 Haptics.impact(.light)
             } else {
+                self.hasStatusError = true
                 self.statusText = String(localized: "Stop returned \(Self.errnoText(rc))")
                 Haptics.notify(.error)
             }
@@ -468,6 +504,7 @@ final class AppModel: ObservableObject {
     /// Stop + start so listener-port and DNS server changes take effect.
     func restartForConfigChange() {
         guard isRunning else {
+            hasStatusError = false
             statusText = String(localized: "Configuration saved")
             return
         }
@@ -475,6 +512,7 @@ final class AppModel: ObservableObject {
 
         cancelTesterForStateChange()
         isTransitioning = true
+        hasStatusError = false
         statusText = String(localized: "Restarting…")
         stopPolling()
         let config = buildConfig()
@@ -485,8 +523,13 @@ final class AppModel: ObservableObject {
             self.isTransitioning = false
             if rc == 0 {
                 self.isRunning = true
+                self.hasStatusError = false
                 self.statusText = String(localized: "Running")
                 self.refreshPorts()
+                // Preset/DNS edits made during the restart were not pushed
+                // (transitions suppress live updates); catch up now, same
+                // as the start path.
+                self.pushConfigIfDiverged(from: config)
                 if !self.isSceneBackgrounded {
                     self.startPolling()
                 }
@@ -497,6 +540,7 @@ final class AppModel: ObservableObject {
                 Haptics.notify(.success)
             } else {
                 self.isRunning = false
+                self.hasStatusError = true
                 self.resetStatsIfNeeded()
                 self.stopKeepAlive()
                 self.statusText = String(localized: "Restart failed: \(Self.errnoText(rc))")
@@ -690,9 +734,18 @@ final class AppModel: ObservableObject {
     }
 
     private func applyLiveDNSUpdate(reason: String) {
+        // A DNS switch supersedes any in-flight tester run: the tester
+        // would otherwise overwrite this change with its snapshot DNS.
+        cancelTesterForStateChange()
         if isRunning && !isTransitioning {
-            pushLiveConfig()
-            CoreBridge.shared.note("DNS set to \(reason); cache flushed")
+            let rc = pushLiveConfig()
+            if rc == 0 {
+                CoreBridge.shared.note("DNS set to \(reason); cache flushed")
+            } else {
+                CoreBridge.shared.note(
+                    "DNS set to \(reason), but the live update failed: \(Self.errnoText(rc))"
+                )
+            }
         } else {
             CoreBridge.shared.note("DNS set to \(reason)")
         }
@@ -764,11 +817,27 @@ final class AppModel: ObservableObject {
         pacBypass = CoreBridge.shared.pacBypass(in: cfg)
     }
 
-    private func pushLiveConfig() {
+    /// After an async start/restart completes, push the current config if
+    /// the user changed preset/DNS while the transition was in flight
+    /// (those edits cannot push live during a transition).
+    private func pushConfigIfDiverged(from captured: dpi_config_t) {
+        let current = buildConfig()
+        if current.flags != captured.flags ||
+           current.preset != captured.preset ||
+           CoreBridge.shared.dnsServer(in: current) !=
+               CoreBridge.shared.dnsServer(in: captured) {
+            pushLiveConfig()
+        }
+    }
+
+    @discardableResult
+    private func pushLiveConfig() -> Int32 {
         let rc = CoreBridge.shared.update(config: buildConfig())
+        hasStatusError = rc != 0
         if rc != 0 {
             statusText = String(localized: "Update failed: \(Self.errnoText(rc))")
         }
+        return rc
     }
 
     private func refreshPorts() {
@@ -916,7 +985,7 @@ final class AppModel: ObservableObject {
             statusText = String(localized: "Start the engine before running the tester")
             return
         }
-        guard !isTesting else { return }
+        guard !isTesting, !testerTaskActive else { return }
 
         let cleaned = urls
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -928,6 +997,7 @@ final class AppModel: ObservableObject {
         let snapshotConfig = buildConfig()
         activeTestID = testID
         restoreConfigAfterTest = snapshotConfig
+        testerTaskActive = true
         isTesting = true
         testerResults = []
         testerCompletedCount = 0
@@ -955,13 +1025,26 @@ final class AppModel: ObservableObject {
                 }
             )
 
-            guard self.activeTestID == testID else { return }
+            guard self.activeTestID == testID else {
+                // Superseded/cancelled: release the overlap guard. A new
+                // run cannot have started yet (it waits on this flag).
+                self.testerTaskActive = false
+                return
+            }
 
             if let original = self.restoreConfigAfterTest, self.isRunning {
-                _ = CoreBridge.shared.update(config: original)
+                let rc = CoreBridge.shared.update(config: original)
+                if rc != 0 {
+                    self.hasStatusError = true
+                    self.statusText = String(localized: "Update failed: \(Self.errnoText(rc))")
+                    CoreBridge.shared.note(
+                        "Strategy tester: restoring your configuration failed: \(Self.errnoText(rc))"
+                    )
+                }
             }
             self.activeTestID = nil
             self.restoreConfigAfterTest = nil
+            self.testerTaskActive = false
             self.testerTask = nil
             self.isTesting = false
             self.testerResults = results

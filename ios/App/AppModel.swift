@@ -198,8 +198,9 @@ final class AppModel: ObservableObject {
     private var testerTask: Task<Void, Never>?
     /// True from run start until the tester task actually unwinds (its
     /// final block). Cancellation clears UI state immediately, but a new
-    /// run must not overlap a still-probing cancelled task.
-    private var testerTaskActive = false
+    /// run must not overlap a still-probing cancelled task. Published so
+    /// the Run button can disable itself during the unwind window.
+    @Published private(set) var testerTaskActive = false
     private var activeTestID: UUID?
     private var restoreConfigAfterTest: dpi_config_t?
     private var isSceneBackgrounded = false
@@ -833,9 +834,12 @@ final class AppModel: ObservableObject {
     @discardableResult
     private func pushLiveConfig() -> Int32 {
         let rc = CoreBridge.shared.update(config: buildConfig())
+        let wasError = hasStatusError
         hasStatusError = rc != 0
         if rc != 0 {
             statusText = String(localized: "Update failed: \(Self.errnoText(rc))")
+        } else if wasError && isRunning {
+            statusText = String(localized: "Running")
         }
         return rc
     }

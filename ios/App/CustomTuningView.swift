@@ -124,6 +124,8 @@ struct CustomTuningView: View {
                 }
 
                 Section {
+                    let inheritedBits = model.strategyBitsForSharing()
+
                     Toggle("TLS ClientHello padding", isOn: $padEnabled)
                     Toggle("Fast retransmit tail", isOn: $fastRetransmit)
                     Toggle("HTTP Host mixed case", isOn: $httpHostMixCase)
@@ -132,15 +134,15 @@ struct CustomTuningView: View {
                     Toggle("Verbose logging", isOn: $verbose)
                     strategyBitRow(
                         title: String(localized: "TLS record split"),
-                        isOn: model.strategyBitsForSharing().tlsRecordSplit
+                        isOn: inheritedBits.tlsRecordSplit
                     )
                     strategyBitRow(
                         title: String(localized: "TCP split"),
-                        isOn: model.strategyBitsForSharing().tcpSplit
+                        isOn: inheritedBits.tcpSplit
                     )
                     strategyBitRow(
                         title: String(localized: "TTL disorder"),
-                        isOn: model.strategyBitsForSharing().ttlDisorder
+                        isOn: inheritedBits.ttlDisorder
                     )
                 } header: {
                     Text("Features")
@@ -511,7 +513,8 @@ struct CustomTuningView: View {
     }
 
     private func save() {
-        guard let ports = validatedPorts, dnsValidationError == nil else {
+        guard let ports = validatedPorts, dnsValidationError == nil,
+              pacValidationError == nil else {
             Haptics.notify(.error)
             return
         }

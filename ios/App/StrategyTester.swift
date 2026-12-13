@@ -442,7 +442,7 @@ struct StrategyTesterView: View {
                         Spacer()
                     }
                 }
-                .disabled(!model.isRunning || model.isTransitioning || selectedPresets.isEmpty || model.testerURLs.isEmpty)
+                .disabled(!model.isRunning || model.isTransitioning || model.testerTaskActive || selectedPresets.isEmpty || model.testerURLs.isEmpty)
 
                 if !model.isRunning {
                     Label("Start the engine on the main screen first.", systemImage: "exclamationmark.circle")

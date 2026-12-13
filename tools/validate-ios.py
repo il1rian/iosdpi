@@ -332,7 +332,6 @@ for required_symbol in (
     "dpi_config_set_bind_addr",
     "dpi_config_set_dns_server",
     "dpi_config_set_pac_bypass",
-    "dpi_preset_name",
 ):
     require(required_symbol in used_symbols, f"Swift calls {required_symbol}")
 
@@ -404,7 +403,8 @@ require('localizedCaseInsensitiveContains("failed")' not in contentview,
         "status UI must not match English substrings in localized text")
 require(appmodel.count("pushConfigIfDiverged(from: config)") >= 2,
         "start and restart both push config edits made during the transition")
-require("testerTaskActive" in appmodel
+require("testerTaskActive = true" in appmodel
+        and appmodel.count("testerTaskActive = false") >= 2
         and "testerTaskActive = false" not in segment_after(appmodel, "func cancelTesterForStateChange", 400),
         "cancelled tester task cannot be overlapped by a new run")
 require("pacValidationError" in customtuning,
@@ -412,19 +412,40 @@ require("pacValidationError" in customtuning,
 
 # Locked raw-value parity: Swift Preset/StrategyFlag vs C enums.
 types_header = (CORE_INCLUDE / "dpicore_types.h").read_text(encoding="utf-8")
-preset_section = types_header.split("typedef enum dpi_preset")[1].split("} dpi_preset_t;")[0]
+
+
+def section_between(text: str, start_marker: str, end_marker: str) -> str:
+    start = text.find(start_marker)
+    end = text.find(end_marker, start + 1) if start >= 0 else -1
+    if start < 0 or end < 0:
+        fail(f"validator markers present ({start_marker!r} .. {end_marker!r})")
+        return ""
+    return text[start:end]
+
+
+preset_section = section_between(types_header, "typedef enum dpi_preset", "} dpi_preset_t;")
 c_preset_count = len(re.findall(r"DPI_PRESET_[A-Z_]+", preset_section)) - 1  # minus _COUNT
-swift_preset_vals = [int(v) for v in re.findall(r"case \w+ = (\d+)", appmodel.split("enum Preset")[1].split("var id")[0])]
+swift_preset_section = section_between(appmodel, "enum Preset", "var id")
+swift_preset_vals = [int(v) for v in re.findall(r"case \w+ = (\d+)", swift_preset_section)]
 require(swift_preset_vals == list(range(c_preset_count)),
         f"Swift Preset raw values mirror dpi_preset_t (0..{c_preset_count - 1})")
 
-strat_section = types_header.split("typedef enum dpi_strategy")[1].split("} dpi_strategy_t;")[0]
+strat_section = section_between(types_header, "typedef enum dpi_strategy", "} dpi_strategy_t;")
 c_strat_bits = [int(v) for v in re.findall(r"1u << (\d+)", strat_section)]
 swift_strat_bits = [int(v) for v in re.findall(r"static let \w+: UInt32 = 1 << (\d+)", appmodel)]
 require(swift_strat_bits == c_strat_bits,
         "Swift StrategyFlag bits mirror DPI_STRAT_* exactly")
 
-# Preset display names are localized catalog keys in all four locales.
+# Preset display names: derive from dpi_preset_name() in engine.c, then
+# require the Swift literals and the catalog (all locales) to match them.
+engine_text = (ROOT / "core" / "src" / "engine.c").read_text(encoding="utf-8")
+name_section = section_between(engine_text, "dpi_preset_name(dpi_preset_t", "dpi_version_string")
+c_preset_names = re.findall(r'return "([^"]+)";', name_section)
+swift_name_section = section_between(appmodel, "var displayName", "/// Isolated log store")
+swift_preset_names = re.findall(r'String\(localized: "([^"]+)"\)', swift_name_section)
+require(bool(c_preset_names) and swift_preset_names == c_preset_names,
+        "Swift preset name literals match dpi_preset_name() in engine.c")
+
 catalog_path = IOS / "App" / "Localizable.xcstrings"
 try:
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -433,15 +454,15 @@ except Exception as exc:  # noqa: BLE001 - validator should report, not crash
     strings = {}
     fail(f"Localizable.xcstrings is valid JSON ({exc})")
 
-for preset_name in ("None", "TLS Record Split", "TLS + TCP Split",
-                    "TTL Disorder + Fast Retransmit", "Aggressive", "Custom"):
-    entry = strings.get(preset_name, {})
+for catalog_key in [*c_preset_names, "TLS record split", "TCP split",
+                    "TTL disorder", "On", "Off", "Custom (invalid)"]:
+    entry = strings.get(catalog_key, {})
     locs = entry.get("localizations", {})
     ok_preset = all(
         locs.get(locale, {}).get("stringUnit", {}).get("value")
         for locale in ("en", "ru", "zh-Hans", "tr")
     )
-    require(bool(ok_preset), f"catalog has '{preset_name}' in en/ru/zh-Hans/tr")
+    require(bool(ok_preset), f"catalog has '{catalog_key}' in en/ru/zh-Hans/tr")
 
 # Workflow guards: PR trigger present, swiftc config tests run, no soft-fail.
 workflow_text = (ROOT / ".github" / "workflows" / "ios-build.yml").read_text(encoding="utf-8")

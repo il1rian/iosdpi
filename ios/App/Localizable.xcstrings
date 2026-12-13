@@ -1057,6 +1057,34 @@
         }
       }
     },
+    "Config update failed (%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Config update failed (%lld)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось обновить конфигурацию (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置更新失败（%lld）"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yapılandırma güncellemesi başarısız (%lld)"
+          }
+        }
+      }
+    },
     "Configuration saved": {
       "localizations": {
         "en": {

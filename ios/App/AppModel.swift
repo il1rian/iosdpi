@@ -984,6 +984,16 @@ final class AppModel: ObservableObject {
         saveTesterURLsToDefaults()
     }
 
+    /// Replace the tester URL list with a predefined region list
+    /// (controls first, then blocked sites). Constants are pre-validated;
+    /// assignment is atomic rather than per-URL adds.
+    func replaceTesterURLs(with urls: [String]) {
+        guard !isTesting else { return }
+        var seen = Set<String>()
+        testerURLs = urls.filter { seen.insert($0.lowercased()).inserted }
+        saveTesterURLsToDefaults()
+    }
+
     func runStrategyTests(urls: [String], presets: [Preset]) {
         guard isRunning, !isTransitioning else {
             statusText = String(localized: "Start the engine before running the tester")

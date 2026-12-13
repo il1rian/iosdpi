@@ -311,9 +311,19 @@ int dpi_sock_restore_ttl(int fd, int orig_ttl, int level, int opt);
 
 typedef struct dpi_dns dpi_dns_t;
 
+#define DPI_MAX_RESOLVED_ADDRS 4
+
+/* Up to DPI_MAX_RESOLVED_ADDRS candidate addresses (port already applied)
+ * for one host, in resolver preference order. The tunnel races/falls back
+ * across this list instead of pinning a single possibly-dead address. */
+typedef struct dpi_addr_list {
+    struct sockaddr_storage addrs[DPI_MAX_RESOLVED_ADDRS];
+    socklen_t lens[DPI_MAX_RESOLVED_ADDRS];
+    size_t count;
+} dpi_addr_list_t;
+
 typedef void (*dpi_resolve_cb)(void *user, int err,
-                               const struct sockaddr_storage *addr,
-                               socklen_t addrlen);
+                               const dpi_addr_list_t *addrs);
 
 /*
  * Create a resolver bound to `core`'s loop. server may be NULL/empty for

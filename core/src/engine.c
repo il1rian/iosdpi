@@ -1698,6 +1698,16 @@ void dpi_listener_close(dpi_listener_t *l) {
 
 #define TUNNEL_HIGH_WATER (256u * 1024u)
 #define TUNNEL_LOW_WATER (128u * 1024u)
+/* Connect racing: launch the next candidate address this long after the
+ * previous one if it has not answered, and bound the whole phase (a
+ * silently filtered first address must not hang on kernel SYN retries,
+ * which can run for tens of seconds with no code-level timeout). */
+#define DPI_CONNECT_STAGGER_MS 250u
+#define DPI_CONNECT_TIMEOUT_MS 10000u
+/* WAIT_INITIAL: while a known/incomplete first TLS record is still
+ * arriving, extend the decide deadline in initial_wait windows, but never
+ * past this long after the first byte (anti-trickle bound). */
+#define DPI_INITIAL_GRACE_MAX_MS 2000u
 
 enum tunnel_state {
     T_RESOLVE = 0,
@@ -1752,18 +1762,35 @@ struct tunnel {
     int delay_satisfied;   /* current segment's delay has been waited for */
     size_t staged_source_len;
     uint64_t initial_deadline_ms; /* absolute WAIT_INITIAL deadline */
+    uint64_t initial_first_ms;    /* first client bytes seen (WAIT_INITIAL) */
+
+    /* Happy-Eyeballs connect racing (T_CONNECT only). */
+    dpi_addr_list_t addrs;
+    struct tunnel_attempt {
+        int fd;
+        int pending;
+        struct tunnel *tunnel;
+    } attempts[DPI_MAX_RESOLVED_ADDRS];
+    size_t next_attempt;
+    size_t pending_attempts;
+    int last_connect_err;
+    uint64_t connect_deadline_ms;
 };
 
 static void tunnel_close(struct tunnel *t);
 static void tunnel_fail(struct tunnel *t, const char *why);
 static void tunnel_http_rewrite_pending(struct tunnel *t);
-static void tunnel_try_decide(struct tunnel *t, int force);
-static void tunnel_staged_next(struct tunnel *t);
+/* Decide-path helpers return 1 = tunnel alive (no longer waiting),
+ * 0 = alive, still T_WAIT_INITIAL, -1 = tunnel failed and FREED:
+ * callers must not touch t after a -1. */
+static int tunnel_try_decide(struct tunnel *t, int force);
+static int tunnel_staged_next(struct tunnel *t);
 static void tunnel_update_interest(struct tunnel *t);
 static void tunnel_idle_cb(void *user);
 static void tunnel_on_client_io(dpi_loop_t *loop, int fd, uint32_t events, void *user);
 static void tunnel_on_server_io(dpi_loop_t *loop, int fd, uint32_t events, void *user);
-static void tunnel_on_connect_ready(dpi_loop_t *loop, int fd, uint32_t events, void *user);
+static void tunnel_on_attempt_ready(dpi_loop_t *loop, int fd, uint32_t events, void *user);
+static int tunnel_recv_client(struct tunnel *t, size_t limit);
 static void tunnel_on_staged_writable(dpi_loop_t *loop, int fd, uint32_t events, void *user);
 
 static int tunnel_send_flags(void) {
@@ -1834,6 +1861,18 @@ static void tunnel_close(struct tunnel *t) {
         dpi_close(t->sfd);
         t->sfd = -1;
     }
+    {
+        size_t i;
+
+        for (i = 0; i < DPI_MAX_RESOLVED_ADDRS; i++) {
+            if (t->attempts[i].pending && t->attempts[i].fd >= 0) {
+                (void)dpi_loop_del(t->loop, t->attempts[i].fd);
+                dpi_close(t->attempts[i].fd);
+            }
+            t->attempts[i].fd = -1;
+            t->attempts[i].pending = 0;
+        }
+    }
 
     if (t->plan_valid) {
         dpi_desync_plan_free(&t->plan);
@@ -1865,14 +1904,14 @@ static void tunnel_fail(struct tunnel *t, const char *why) {
     tunnel_close(t);
 }
 
-static int tunnel_setup_fd(struct tunnel *t, int fd) {
+static int tunnel_setup_fd(struct tunnel *t, int fd, int is_server) {
     if (dpi_set_nonblock(fd) != 0) {
         return -errno;
     }
     (void)dpi_set_cloexec(fd);
     (void)dpi_set_nosigpipe(fd);
     (void)dpi_set_nodelay(fd);
-    if (fd == t->sfd &&
+    if (is_server &&
         (t->core->cfg.flags & (DPI_STRAT_TCP_SPLIT |
                                DPI_STRAT_TLS_REC_SPLIT |
                                DPI_STRAT_TTL_DISORDER)) != 0) {
@@ -1881,47 +1920,120 @@ static int tunnel_setup_fd(struct tunnel *t, int fd) {
     return 0;
 }
 
-static void tunnel_on_resolved(void *user, int err,
-                               const struct sockaddr_storage *addr,
-                               socklen_t addrlen) {
+/* Connect racing return codes: the tunnel stays alive and pending (0),
+ * won synchronously (1), or was failed and freed (-1; do not touch t). */
+static int tunnel_connect_launch(struct tunnel *t);
+static void tunnel_connect_won(struct tunnel *t, int fd);
+
+static int tunnel_connect_maybe_advance(struct tunnel *t) {
+    if (t->state != T_CONNECT || t->pending_attempts != 0) {
+        return 0;
+    }
+    if (t->next_attempt < t->addrs.count) {
+        return tunnel_connect_launch(t);
+    }
+    tunnel_fail(t, strerror(t->last_connect_err != 0
+                                 ? t->last_connect_err
+                                 : EIO));
+    return -1;
+}
+
+static void tunnel_connect_timer_cb(void *user);
+
+static int tunnel_connect_schedule(struct tunnel *t) {
+    uint64_t now;
+    uint64_t remaining;
+    uint32_t delay;
+
+    if (t->state != T_CONNECT || t->timer != NULL) {
+        return 0;
+    }
+    now = dpi_now_ms();
+    if (now >= t->connect_deadline_ms) {
+        delay = 1;
+    } else {
+        remaining = t->connect_deadline_ms - now;
+        delay = DPI_CONNECT_STAGGER_MS;
+        if (t->next_attempt >= t->addrs.count || remaining < delay) {
+            delay = (uint32_t)remaining;
+        }
+        if (delay == 0) {
+            delay = 1;
+        }
+    }
+    t->timer = dpi_timer_add(t->loop, delay, tunnel_connect_timer_cb, t);
+    if (t->timer == NULL) {
+        /* Without the timer a filtered candidate hangs on kernel SYN
+         * retries with no code-level bound; fail instead. */
+        tunnel_fail(t, "timer allocation failed");
+        return -1;
+    }
+    return 0;
+}
+
+static void tunnel_connect_timer_cb(void *user) {
     struct tunnel *t = (struct tunnel *)user;
-    int fd;
+    size_t i;
+    int rc;
+
+    t->timer = NULL;
+    if (t->state != T_CONNECT) {
+        return;
+    }
+    if (dpi_now_ms() >= t->connect_deadline_ms) {
+        for (i = 0; i < DPI_MAX_RESOLVED_ADDRS; i++) {
+            if (t->attempts[i].pending && t->attempts[i].fd >= 0) {
+                (void)dpi_loop_del(t->loop, t->attempts[i].fd);
+                dpi_close(t->attempts[i].fd);
+            }
+            t->attempts[i].fd = -1;
+            t->attempts[i].pending = 0;
+        }
+        t->pending_attempts = 0;
+        DPI_STAT_INC(t->core, timeouts);
+        tunnel_fail(t, "connect timeout");
+        return;
+    }
+    if (t->next_attempt < t->addrs.count) {
+        rc = tunnel_connect_launch(t);
+        if (rc < 0) {
+            return; /* tunnel freed */
+        }
+        if (rc == 0) {
+            tunnel_connect_schedule(t);
+        }
+        return;
+    }
+    tunnel_connect_schedule(t);
+}
+
+static void tunnel_on_resolved(void *user, int err,
+                               const dpi_addr_list_t *addrs) {
+    struct tunnel *t = (struct tunnel *)user;
     int rc;
 
     if (t->state == T_DONE) {
         return;
     }
-    if (err != 0 || addr == NULL || addrlen == 0) {
+    if (err != 0 || addrs == NULL || addrs->count == 0) {
         DPI_STAT_INC(t->core, dns_failures);
         tunnel_fail(t, "resolve failed");
         return;
     }
 
-    fd = socket(addr->ss_family, SOCK_STREAM, 0);
-    if (fd < 0) {
-        tunnel_fail(t, "socket failed");
-        return;
-    }
-    t->sfd = fd;
-    rc = tunnel_setup_fd(t, fd);
-    if (rc != 0) {
-        tunnel_fail(t, "socket setup failed");
-        return;
-    }
-
-    rc = connect(fd, (const struct sockaddr *)addr, addrlen);
-    if (rc == 0) {
-        t->state = T_CONNECT;
-        tunnel_on_connect_ready(t->loop, fd, DPI_EV_WRITE, t);
-        return;
-    }
-    if (errno != EINPROGRESS) {
-        tunnel_fail(t, strerror(errno));
-        return;
+    t->addrs = *addrs;
+    if (t->addrs.count > DPI_MAX_RESOLVED_ADDRS) {
+        t->addrs.count = DPI_MAX_RESOLVED_ADDRS;
     }
     t->state = T_CONNECT;
-    if (dpi_loop_add(t->loop, fd, DPI_EV_WRITE, tunnel_on_connect_ready, t) != 0) {
-        tunnel_fail(t, "loop add failed");
+    t->next_attempt = 0;
+    t->pending_attempts = 0;
+    t->last_connect_err = 0;
+    t->connect_deadline_ms = dpi_now_ms() + DPI_CONNECT_TIMEOUT_MS;
+
+    rc = tunnel_connect_launch(t);
+    if (rc == 0) {
+        tunnel_connect_schedule(t);
     }
 }
 
@@ -1933,7 +2045,30 @@ static void tunnel_initial_timeout_cb(void *user) {
         return;
     }
     if (t->state == T_WAIT_INITIAL) {
-        uint64_t now = dpi_now_ms();
+        uint64_t now;
+        size_t limit;
+        int rc;
+
+        /* Timers run before fd dispatch in the loop, and a pipelined first
+         * flight may still sit in the kernel socket buffer. Drain first so
+         * a complete record that arrived just before the deadline is never
+         * force-decided from a stale buffer. */
+        limit = t->core->cfg.initial_buf_max;
+        if (limit == 0 || limit > DPI_MAX_INITIAL_BUF) {
+            limit = DPI_MAX_INITIAL_BUF;
+        }
+        rc = tunnel_recv_client(t, limit);
+        if (rc != 0) {
+            tunnel_fail(t, strerror(-rc));
+            return;
+        }
+        if (t->state != T_WAIT_INITIAL) {
+            return;
+        }
+        now = dpi_now_ms();
+        if (t->c2s.len > 0 && t->initial_first_ms == 0) {
+            t->initial_first_ms = now;
+        }
 
         if (now < t->initial_deadline_ms) {
             /* Fired early (timer granularity): re-arm for the remainder so
@@ -1944,11 +2079,34 @@ static void tunnel_initial_timeout_cb(void *user) {
             return;
         }
         if (t->c2s.len == 0) {
+            if (t->c_eof) {
+                tunnel_try_decide(t, 1);
+                return;
+            }
             /* No client bytes yet: wait another window for the first
              * payload (still desync-staged when it arrives). The idle
-             * timer bounds the total wait. Buffered partial bytes, by
-             * contrast, are force-decided at the deadline below so a
-             * slow-drip client cannot hold the tunnel indefinitely. */
+             * timer bounds the total wait. */
+            uint32_t ms = t->core->cfg.initial_wait_ms;
+            if (ms == 0) {
+                ms = 120;
+            }
+            t->initial_deadline_ms = now + ms;
+            t->timer = dpi_timer_add(t->loop, ms, tunnel_initial_timeout_cb, t);
+            return;
+        }
+        /* A complete record decides now. try_decide may free the tunnel
+         * (staged-send failure); branch on its return, never t->state. */
+        if (tunnel_try_decide(t, 0) != 0) {
+            return;
+        }
+        /* Still incomplete (fragmented across reads/records, possibly
+         * merely delayed by concurrent load on the single loop thread):
+         * extend in initial_wait windows up to a bounded grace after the
+         * first byte instead of force-deciding a partial flight opaque,
+         * which would expose the SNI to the DPI. Slow-drip clients hit
+         * the grace bound and are then forced. */
+        if (!t->c_eof && t->initial_first_ms != 0 &&
+            now < t->initial_first_ms + DPI_INITIAL_GRACE_MAX_MS) {
             uint32_t ms = t->core->cfg.initial_wait_ms;
             if (ms == 0) {
                 ms = 120;
@@ -1961,7 +2119,7 @@ static void tunnel_initial_timeout_cb(void *user) {
     }
 }
 
-static void tunnel_enter_relay(struct tunnel *t) {
+static int tunnel_enter_relay(struct tunnel *t) {
     if (t->timer != NULL) {
         dpi_timer_cancel(t->timer);
         t->timer = NULL;
@@ -1969,37 +2127,40 @@ static void tunnel_enter_relay(struct tunnel *t) {
     t->state = T_RELAY;
     if (dpi_loop_add(t->loop, t->cfd, DPI_EV_READ, tunnel_on_client_io, t) != 0) {
         tunnel_fail(t, "loop add failed");
-        return;
+        return -1;
     }
     if (dpi_loop_add(t->loop, t->sfd, DPI_EV_READ, tunnel_on_server_io, t) != 0) {
         tunnel_fail(t, "loop add failed");
-        return;
+        return -1;
     }
     tunnel_touch_real(t);
     tunnel_update_interest(t);
+    return 1;
 }
 
-static void tunnel_on_connect_ready(dpi_loop_t *loop, int fd, uint32_t events,
-                                    void *user) {
-    struct tunnel *t = (struct tunnel *)user;
-    int soerr = 0;
-    socklen_t slen = sizeof(soerr);
+static void tunnel_connect_won(struct tunnel *t, int fd) {
+    size_t i;
     uint32_t initial_ms;
+    size_t limit;
+    int rc;
 
-    (void)loop;
-    (void)events;
-
-    if (t->state == T_DONE) {
-        return;
+    if (t->timer != NULL) {
+        dpi_timer_cancel(t->timer);
+        t->timer = NULL;
     }
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &slen) != 0) {
-        tunnel_fail(t, "getsockopt failed");
-        return;
+    for (i = 0; i < DPI_MAX_RESOLVED_ADDRS; i++) {
+        if (t->attempts[i].pending && t->attempts[i].fd >= 0 &&
+            t->attempts[i].fd != fd) {
+            (void)dpi_loop_del(t->loop, t->attempts[i].fd);
+            dpi_close(t->attempts[i].fd);
+            t->attempts[i].fd = -1;
+        } else if (t->attempts[i].fd == fd) {
+            t->attempts[i].fd = -1;
+        }
+        t->attempts[i].pending = 0;
     }
-    if (soerr != 0) {
-        tunnel_fail(t, strerror(soerr));
-        return;
-    }
+    t->pending_attempts = 0;
+    t->sfd = fd;
 
     t->state = T_WAIT_INITIAL;
     if (dpi_loop_add(t->loop, t->sfd, DPI_EV_READ, tunnel_on_server_io, t) != 0) {
@@ -2015,10 +2176,138 @@ static void tunnel_on_connect_ready(dpi_loop_t *loop, int fd, uint32_t events,
     initial_ms = t->core->cfg.initial_wait_ms;
     t->initial_deadline_ms =
         dpi_now_ms() + (initial_ms > 0 ? initial_ms : 120u);
+    t->initial_first_ms = 0;
     if (initial_ms > 0) {
         t->timer = dpi_timer_add(t->loop, initial_ms, tunnel_initial_timeout_cb, t);
     }
-    tunnel_try_decide(t, 0);
+    /* Drain anything the client already sent (e.g. a ClientHello pipelined
+     * behind CONNECT, left in the kernel by the listener header-stop)
+     * before deciding, so the decision never depends on a later READ
+     * dispatch racing the initial-wait timer. */
+    limit = t->core->cfg.initial_buf_max;
+    if (limit == 0 || limit > DPI_MAX_INITIAL_BUF) {
+        limit = DPI_MAX_INITIAL_BUF;
+    }
+    rc = tunnel_recv_client(t, limit);
+    if (rc != 0) {
+        tunnel_fail(t, strerror(-rc));
+        return;
+    }
+    if (t->state == T_WAIT_INITIAL) {
+        tunnel_try_decide(t, t->c_eof);
+    }
+}
+
+static int tunnel_connect_launch(struct tunnel *t) {
+    size_t idx = t->next_attempt;
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+    struct tunnel_attempt *att;
+    int fd;
+    int rc;
+    char addr_str[96];
+
+    if (idx >= t->addrs.count) {
+        return tunnel_connect_maybe_advance(t);
+    }
+    t->next_attempt++;
+    addr = t->addrs.addrs[idx];
+    addrlen = t->addrs.lens[idx];
+    att = &t->attempts[idx];
+
+    fd = socket(addr.ss_family, SOCK_STREAM, 0);
+    if (fd < 0) {
+        t->last_connect_err = errno;
+        return tunnel_connect_maybe_advance(t);
+    }
+    att->fd = fd;
+    att->pending = 0;
+    if (tunnel_setup_fd(t, fd, 1) != 0) {
+        t->last_connect_err = errno != 0 ? errno : EIO;
+        dpi_close(fd);
+        att->fd = -1;
+        return tunnel_connect_maybe_advance(t);
+    }
+
+    rc = connect(fd, (const struct sockaddr *)&addr, addrlen);
+    if (rc == 0) {
+        att->fd = -1;
+        tunnel_connect_won(t, fd);
+        return 1;
+    }
+    /* EINTR may leave the attempt in progress (a retry connect() would
+     * spuriously fail EALREADY); treat EINTR/EALREADY like EINPROGRESS. */
+    if (errno != EINPROGRESS && errno != EINTR && errno != EALREADY) {
+        t->last_connect_err = errno;
+        dpi_close(fd);
+        att->fd = -1;
+        DPI_LOG(t->core, DPI_LOG_DEBUG, "tunnel %s:%u connect %s failed: %s",
+                t->host, (unsigned)t->port,
+                dpi_addr_to_str((const struct sockaddr *)&addr, addr_str,
+                                sizeof(addr_str), NULL) != NULL
+                    ? addr_str
+                    : "?",
+                strerror(t->last_connect_err));
+        return tunnel_connect_maybe_advance(t);
+    }
+    att->pending = 1;
+    t->pending_attempts++;
+    if (dpi_loop_add(t->loop, fd, DPI_EV_WRITE, tunnel_on_attempt_ready,
+                     att) != 0) {
+        att->pending = 0;
+        t->pending_attempts--;
+        t->last_connect_err = EIO;
+        dpi_close(fd);
+        att->fd = -1;
+        return tunnel_connect_maybe_advance(t);
+    }
+    return 0;
+}
+
+static void tunnel_on_attempt_ready(dpi_loop_t *loop, int fd, uint32_t events,
+                                    void *user) {
+    struct tunnel_attempt *att = (struct tunnel_attempt *)user;
+    struct tunnel *t = att->tunnel;
+    int soerr = 0;
+    socklen_t slen = sizeof(soerr);
+
+    (void)loop;
+    (void)events;
+
+    if (t == NULL || t->state != T_CONNECT || !att->pending) {
+        return;
+    }
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &slen) != 0) {
+        soerr = ENOTSOCK;
+    }
+    if (soerr != 0) {
+        t->last_connect_err = soerr;
+        (void)dpi_loop_del(t->loop, fd);
+        dpi_close(fd);
+        att->fd = -1;
+        att->pending = 0;
+        t->pending_attempts--;
+        DPI_LOG(t->core, DPI_LOG_DEBUG, "tunnel %s:%u connect attempt failed: %s",
+                t->host, (unsigned)t->port, strerror(soerr));
+        /* May free the tunnel on total failure; do not touch t after. */
+        (void)tunnel_connect_maybe_advance(t);
+        return;
+    }
+    {
+        /* Guard stale ready-batch items: dispatch revalidates by fd
+         * number only, so an event snapshotted for a previous socket that
+         * held this fd number must not declare a win. A still-connecting
+         * socket has no peer yet. */
+        struct sockaddr_storage peer;
+        socklen_t plen = sizeof(peer);
+
+        if (getpeername(fd, (struct sockaddr *)&peer, &plen) != 0) {
+            return;
+        }
+    }
+    att->pending = 0;
+    t->pending_attempts--;
+    tunnel_connect_won(t, fd);
 }
 
 static int tunnel_build_fallback_plan(struct tunnel *t, size_t source_len) {
@@ -2044,13 +2333,13 @@ static int tunnel_build_fallback_plan(struct tunnel *t, size_t source_len) {
     return 0;
 }
 
-static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
-                          size_t source_len) {
+static int tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
+                         size_t source_len) {
     int rc;
     int interesting;
 
     if (t->state != T_WAIT_INITIAL) {
-        return;
+        return 0;
     }
     if (t->timer != NULL) {
         dpi_timer_cancel(t->timer);
@@ -2061,8 +2350,7 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
         source_len = t->c2s.len;
     }
     if (source_len == 0) {
-        tunnel_enter_relay(t);
-        return;
+        return tunnel_enter_relay(t);
     }
 
     memset(&t->plan, 0, sizeof(t->plan));
@@ -2075,7 +2363,7 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
         }
         if (tunnel_build_fallback_plan(t, source_len) != 0) {
             tunnel_fail(t, "out of memory");
-            return;
+            return -1;
         }
     } else {
         t->plan_valid = 1;
@@ -2120,10 +2408,10 @@ static void tunnel_decide(struct tunnel *t, const dpi_tls_info_t *tls,
     t->delay_satisfied = 0;
     (void)dpi_loop_mod(t->loop, t->cfd, 0);
     (void)dpi_loop_mod(t->loop, t->sfd, 0);
-    tunnel_staged_next(t);
+    return tunnel_staged_next(t);
 }
 
-static void tunnel_try_decide(struct tunnel *t, int force) {
+static int tunnel_try_decide(struct tunnel *t, int force) {
     dpi_tls_info_t tls;
     int have_tls = 0;
     int ready = 0;
@@ -2131,13 +2419,17 @@ static void tunnel_try_decide(struct tunnel *t, int force) {
     size_t source_len = 0;
 
     if (t->state != T_WAIT_INITIAL) {
-        return;
+        return 1;
     }
     if (t->c2s.len == 0) {
         if (t->c_eof) {
             tunnel_close(t);
+            return -1; /* freed */
         }
-        return;
+        return 0;
+    }
+    if (t->initial_first_ms == 0) {
+        t->initial_first_ms = dpi_now_ms();
     }
 
     if (t->c2s.p[0] != 0x16) {
@@ -2146,15 +2438,113 @@ static void tunnel_try_decide(struct tunnel *t, int force) {
         size_t total = dpi_tls_record_total_len(t->c2s.p, t->c2s.len);
 
         if (total > 0 && t->c2s.len >= total) {
+            int prc;
+
             memset(&tls, 0, sizeof(tls));
-            if (dpi_tls_parse_client_hello(t->c2s.p, total, &tls) == 0) {
+            prc = dpi_tls_parse_client_hello(t->c2s.p, total, &tls);
+            if (prc == 0) {
                 ready = 1;
                 have_tls = 1;
                 source_len = tls.record_len != 0 ? tls.record_len : total;
+            } else if (prc == -EAGAIN && total >= 9 && t->c2s.p[5] == 1) {
+                /* Handshake spans multiple TLS records (some stacks
+                 * fragment large ClientHellos). The single-record parser
+                 * cannot see the SNI, and deciding opaque here would send
+                 * the SNI to the DPI intact. Wait for the remaining
+                 * records, then defragment in place to one record so the
+                 * normal parse + record-split path applies. */
+                size_t hs_msg = 4u + (((size_t)t->c2s.p[6] << 16) |
+                                      ((size_t)t->c2s.p[7] << 8) |
+                                      (size_t)t->c2s.p[8]);
+                size_t off = 0;
+                size_t hs_got = 0;
+                size_t end_off = 0;
+                unsigned recs = 0;
+                int invalid = 0;
+                int clamp_extra = 0;
+
+                while (hs_got < hs_msg) {
+                    size_t rt;
+                    size_t body;
+
+                    if (off >= t->c2s.len) {
+                        break;
+                    }
+                    rt = dpi_tls_record_total_len(t->c2s.p + off,
+                                                  t->c2s.len - off);
+                    if (rt == 0) {
+                        if (t->c2s.len - off >= 5) {
+                            invalid = 1;
+                        }
+                        break;
+                    }
+                    if (rt > t->c2s.len - off) {
+                        break;
+                    }
+                    body = rt - 5;
+                    if (body > hs_msg - hs_got) {
+                        /* Bytes co-recorded after this handshake message:
+                         * defrag would drop them, so refuse it below. */
+                        clamp_extra = 1;
+                        body = hs_msg - hs_got;
+                    }
+                    hs_got += body;
+                    off += rt;
+                    end_off = off;
+                    recs++;
+                }
+                if (invalid || clamp_extra) {
+                    ready = 1; /* forward untouched, opaquely */
+                } else if (hs_got >= hs_msg && recs > 1 &&
+                           hs_msg <= 0xffffu) {
+                    /* Defragment: dst offset never passes src offset. */
+                    size_t dst = 5;
+                    size_t copied = 0;
+                    size_t roff = 0;
+                    size_t rebuilt = 5 + hs_msg;
+                    size_t trailing = t->c2s.len - end_off;
+
+                    while (copied < hs_msg && roff < end_off) {
+                        size_t rt = dpi_tls_record_total_len(
+                            t->c2s.p + roff, t->c2s.len - roff);
+                        size_t body = rt - 5;
+                        if (body > hs_msg - copied) {
+                            body = hs_msg - copied;
+                        }
+                        memmove(t->c2s.p + dst, t->c2s.p + roff + 5, body);
+                        dst += body;
+                        copied += body;
+                        roff += rt;
+                    }
+                    if (trailing > 0) {
+                        memmove(t->c2s.p + rebuilt, t->c2s.p + end_off,
+                                trailing);
+                    }
+                    t->c2s.p[3] = (uint8_t)(hs_msg >> 8);
+                    t->c2s.p[4] = (uint8_t)(hs_msg & 0xffu);
+                    t->c2s.len = rebuilt + trailing;
+                    memset(&tls, 0, sizeof(tls));
+                    if (dpi_tls_parse_client_hello(t->c2s.p, rebuilt,
+                                                   &tls) == 0) {
+                        ready = 1;
+                        have_tls = 1;
+                        source_len = rebuilt;
+                    } else {
+                        ready = 1; /* defragmented stream is still valid */
+                    }
+                }
+                /* else: incomplete fragmented handshake; not ready yet */
+            } else if (prc == -EAGAIN && total < 9) {
+                /* First fragment smaller than the handshake header: wait
+                 * for following records (cap/grace/EOF gates below). */
             } else {
                 /* A complete but unsupported record is forwarded opaquely. */
                 ready = 1;
             }
+        } else if (total == 0 && t->c2s.len >= 5) {
+            /* Header fully present but invalid (bad version/length): no
+             * amount of waiting fixes it; decide opaquely now. */
+            ready = 1;
         }
     }
 
@@ -2171,7 +2561,7 @@ static void tunnel_try_decide(struct tunnel *t, int force) {
         ready = 1;
     }
     if (!ready) {
-        return;
+        return 0;
     }
 
     if (source_len == 0) {
@@ -2184,14 +2574,17 @@ static void tunnel_try_decide(struct tunnel *t, int force) {
          * reflected in c2s.len; tunnel_decide clamps source_len. */
         tunnel_http_rewrite_pending(t);
     }
-    tunnel_decide(t, have_tls ? &tls : NULL, source_len);
+    {
+        int drc = tunnel_decide(t, have_tls ? &tls : NULL, source_len);
+        return drc == 0 ? 1 : drc;
+    }
 }
 
 static void tunnel_staged_timer_cb(void *user) {
     struct tunnel *t = (struct tunnel *)user;
 
     t->timer = NULL;
-    if (t->state == T_DONE) {
+    if (t->state != T_STAGED) {
         return;
     }
     t->delay_satisfied = 1;
@@ -2218,7 +2611,7 @@ static void tunnel_restore_ttl(struct tunnel *t) {
     }
 }
 
-static void tunnel_finish_staged(struct tunnel *t) {
+static int tunnel_finish_staged(struct tunnel *t) {
     tunnel_restore_ttl(t);
     if (t->plan_valid) {
         if ((t->core->cfg.flags & DPI_STRAT_TCP_SPLIT) != 0 &&
@@ -2232,7 +2625,7 @@ static void tunnel_finish_staged(struct tunnel *t) {
     /* Consume only the source bytes represented by the staged plan. */
     if (t->staged_source_len > t->c2s.len) {
         tunnel_fail(t, "staged source length exceeded buffered data");
-        return;
+        return -1;
     }
     dpi_buf_consume(&t->c2s, t->staged_source_len);
     t->staged_source_len = 0;
@@ -2243,37 +2636,44 @@ static void tunnel_finish_staged(struct tunnel *t) {
     t->state = T_RELAY;
     if (dpi_loop_add(t->loop, t->cfd, DPI_EV_READ, tunnel_on_client_io, t) != 0) {
         tunnel_fail(t, "loop add failed");
-        return;
+        return -1;
     }
     if (dpi_loop_add(t->loop, t->sfd, DPI_EV_READ, tunnel_on_server_io, t) != 0) {
         tunnel_fail(t, "loop add failed");
-        return;
+        return -1;
     }
     tunnel_touch_real(t);
     tunnel_update_interest(t);
+    return 1;
 }
 
-static void tunnel_staged_next(struct tunnel *t) {
+static int tunnel_staged_next(struct tunnel *t) {
     for (;;) {
         size_t off;
         size_t remain;
         int sflags;
 
         if (t->state == T_DONE) {
-            return;
+            return -1;
         }
         if (!t->plan_valid || t->seg >= (int)t->plan.nseg) {
-            tunnel_finish_staged(t);
-            return;
+            return tunnel_finish_staged(t);
         }
 
         if (t->seg_sent == 0) {
             uint16_t delay = t->plan.seg_delay_ms[t->seg];
 
             if (delay > 0 && !t->delay_satisfied) {
+                if (t->timer != NULL) {
+                    return 1; /* delay timer already pending */
+                }
+                /* Drop WRITE interest while waiting so a writable event
+                 * cannot re-enter here and overwrite t->timer (the old
+                 * timer would leak and could fire on a freed tunnel). */
+                (void)dpi_loop_mod(t->loop, t->sfd, 0);
                 t->timer = dpi_timer_add(t->loop, delay, tunnel_staged_timer_cb, t);
                 if (t->timer != NULL) {
-                    return;
+                    return 1;
                 }
             }
             t->delay_satisfied = 1;
@@ -2339,17 +2739,19 @@ static void tunnel_staged_next(struct tunnel *t) {
                 if (dpi_loop_add(t->loop, t->sfd, DPI_EV_WRITE,
                                  tunnel_on_staged_writable, t) != 0) {
                     tunnel_fail(t, "loop add failed");
+                    return -1;
                 }
-                return;
+                return 1;
             }
             tunnel_fail(t, strerror(errno));
-            return;
+            return -1;
         }
 
         t->seg++;
         t->seg_sent = 0;
         t->delay_satisfied = 0;
     }
+    return 1; /* unreachable: the loop above returns on every path */
 }
 
 static void tunnel_on_staged_writable(dpi_loop_t *loop, int fd, uint32_t events,
@@ -2387,6 +2789,15 @@ int dpi_tunnel_start(struct dpicore *core, int client_fd, const char *host,
     t->loop = core->loop;
     t->cfd = client_fd;
     t->sfd = -1;
+    {
+        size_t ai;
+
+        for (ai = 0; ai < DPI_MAX_RESOLVED_ADDRS; ai++) {
+            t->attempts[ai].fd = -1;
+            t->attempts[ai].pending = 0;
+            t->attempts[ai].tunnel = t;
+        }
+    }
     t->port = port;
     t->flags = flags;
     t->state = T_RESOLVE;
@@ -2394,7 +2805,7 @@ int dpi_tunnel_start(struct dpicore *core, int client_fd, const char *host,
     dpi_buf_init(&t->c2s);
     dpi_buf_init(&t->s2c);
 
-    if (tunnel_setup_fd(t, client_fd) != 0) {
+    if (tunnel_setup_fd(t, client_fd, 0) != 0) {
         dpi_buf_free(&t->c2s);
         dpi_buf_free(&t->s2c);
         free(t);

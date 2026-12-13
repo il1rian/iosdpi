@@ -176,6 +176,23 @@ static void test_pac_listener(void) {
     T_CHECK(strstr(buf, "host == \"example.com\"") != NULL);
     T_CHECK(strstr(buf, "dnsDomainIs(host, \".internal\")") != NULL);
 
+    /* Half-close after the request: the buffered complete request must
+     * still be answered (Safari/CFNetwork PAC fetches may FIN their
+     * write side immediately), not silently dropped. */
+    {
+        int fd = tcp_connect(port);
+        const char *req = "GET /proxy.pac HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        T_CHECK(fd >= 0);
+        if (fd >= 0) {
+            T_CHECK_EQ(send(fd, req, strlen(req), 0), (ssize_t)strlen(req));
+            T_CHECK_EQ(shutdown(fd, SHUT_WR), 0);
+            T_CHECK_EQ(read_all(fd, buf, sizeof(buf), &len), 0);
+            T_CHECK(strstr(buf, "HTTP/1.1 200") != NULL);
+            T_CHECK(strstr(buf, "PROXY 127.0.0.1:18080; DIRECT") != NULL);
+            close(fd);
+        }
+    }
+
     T_CHECK_EQ(pac_request(port, "GET", "/", buf, sizeof(buf), &len), 0);
     T_CHECK(strstr(buf, "HTTP/1.1 200") != NULL);
     T_CHECK(strstr(buf, "PROXY 127.0.0.1:18080; DIRECT") != NULL);

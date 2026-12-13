@@ -20,39 +20,52 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DNS_WORKERS 2
+#define DNS_WORKERS 8
 #define DNS_CACHE_BUCKETS 256
 #define DNS_CACHE_MAX 1024
 #define DNS_QUEUE_MAX 256
-#define DNS_UDP_TIMEOUT_MS 2000
+#define DNS_UDP_TIMEOUT_MS 1200
+#define DNS_UDP_RETRANSMIT_MS 400
+#define DNS_UDP_WRONG_ID_GRACE_MS 250
+#define DNS_NEGATIVE_TTL_MS 10000
 #define DNS_UDP_BUF 2048
 
 typedef struct dns_cache_entry {
     struct dns_cache_entry *next;
     char *host;
-    struct sockaddr_storage addr;
-    socklen_t addrlen;
+    dpi_addr_list_t addrs;
+    int err; /* 0 = positive entry, <0 = short-lived negative entry */
     uint64_t expires_ms;
 } dns_cache_entry_t;
 
+/* One coalesced waiter attached to an in-flight job (same host requested
+ * again before the first lookup finished). Ports differ per waiter. */
+typedef struct dns_waiter {
+    struct dns_waiter *next;
+    dpi_resolve_cb cb;
+    void *user;
+    uint16_t port;
+} dns_waiter_t;
+
 typedef struct dns_job {
-    struct dns_job *next;
+    struct dns_job *next;          /* worker queue */
+    struct dns_job *inflight_next; /* dpi_dns inflight list */
     char *host;
     uint16_t port;
     dpi_resolve_cb cb;
     void *user;
+    dns_waiter_t *waiters;
+    uint64_t gen; /* cache generation when enqueued (coalescing guard) */
     dpi_loop_task_t completion_task;
     int result_err;
-    struct sockaddr_storage result_addr;
-    socklen_t result_len;
+    dpi_addr_list_t result_addrs; /* port == job->port applied */
 } dns_job_t;
 
 typedef struct dns_completion {
     dpi_resolve_cb cb;
     void *user;
     int err;
-    struct sockaddr_storage addr;
-    socklen_t addrlen;
+    dpi_addr_list_t addrs;
 } dns_completion_t;
 
 struct dpi_dns {
@@ -63,6 +76,7 @@ struct dpi_dns {
     pthread_cond_t cond;
     dns_job_t *head;
     dns_job_t *tail;
+    dns_job_t *inflight;
     size_t qlen;
     int stopping;
     pthread_t workers[DNS_WORKERS];
@@ -774,7 +788,7 @@ static void cache_prune_locked(dpi_dns_t *dns, uint64_t now) {
 }
 
 static bool cache_get(dpi_dns_t *dns, const char *host,
-                      struct sockaddr_storage *ss, socklen_t *slen) {
+                      dpi_addr_list_t *list, int *err_out) {
     uint32_t h = host_hash(host) & (DNS_CACHE_BUCKETS - 1);
     uint64_t now = dpi_now_ms();
     dns_cache_entry_t **pp;
@@ -794,8 +808,12 @@ static bool cache_get(dpi_dns_t *dns, const char *host,
                 dns->cache_count--;
                 break;
             }
-            memcpy(ss, &e->addr, sizeof(*ss));
-            *slen = e->addrlen;
+            if (list) {
+                *list = e->addrs;
+            }
+            if (err_out) {
+                *err_out = e->err;
+            }
             hit = true;
             break;
         }
@@ -807,7 +825,7 @@ static bool cache_get(dpi_dns_t *dns, const char *host,
 }
 
 static void cache_put(dpi_dns_t *dns, const char *host,
-                      const struct sockaddr_storage *ss, socklen_t slen,
+                      const dpi_addr_list_t *list, int err,
                       uint32_t answer_ttl, uint16_t cache_ttl_sec,
                       uint64_t expected_gen) {
     uint32_t h;
@@ -816,14 +834,24 @@ static void cache_put(dpi_dns_t *dns, const char *host,
     dns_cache_entry_t *e;
     char *copy;
 
-    if (!host || !*host || !ss || slen == 0) {
+    if (!host || !*host) {
         return;
     }
-    ttl_ms = (uint64_t)cache_ttl_sec * 1000u;
-    if (answer_ttl > 0) {
-        uint64_t at = (uint64_t)answer_ttl * 1000u;
-        if (at < ttl_ms) {
-            ttl_ms = at;
+    if (err == 0 && (list == NULL || list->count == 0)) {
+        return;
+    }
+    if (err != 0) {
+        /* Failures are cached only briefly: a dead tracker domain must not
+         * re-consume a worker at full timeout cost on every Safari retry,
+         * but a transient outage must not stick for the positive TTL. */
+        ttl_ms = DNS_NEGATIVE_TTL_MS;
+    } else {
+        ttl_ms = (uint64_t)cache_ttl_sec * 1000u;
+        if (answer_ttl > 0) {
+            uint64_t at = (uint64_t)answer_ttl * 1000u;
+            if (at < ttl_ms) {
+                ttl_ms = at;
+            }
         }
     }
     if (ttl_ms == 0) {
@@ -849,8 +877,11 @@ static void cache_put(dpi_dns_t *dns, const char *host,
     pthread_mutex_lock(&dns->cache_lock);
     for (e = dns->cache[h]; e; e = e->next) {
         if (host_equal(e->host, host)) {
-            e->addr = *ss;
-            e->addrlen = slen;
+            memset(&e->addrs, 0, sizeof(e->addrs));
+            if (err == 0 && list != NULL) {
+                e->addrs = *list;
+            }
+            e->err = err;
             e->expires_ms = now + ttl_ms;
             pthread_mutex_unlock(&dns->cache_lock);
             pthread_mutex_unlock(&dns->lock);
@@ -875,8 +906,11 @@ static void cache_put(dpi_dns_t *dns, const char *host,
         return;
     }
     e->host = copy;
-    e->addr = *ss;
-    e->addrlen = slen;
+    memset(&e->addrs, 0, sizeof(e->addrs));
+    if (err == 0 && list != NULL) {
+        e->addrs = *list;
+    }
+    e->err = err;
     e->expires_ms = now + ttl_ms;
     e->next = dns->cache[h];
     dns->cache[h] = e;
@@ -917,9 +951,20 @@ void dpi_dns_flush_cache(dpi_dns_t *dns) {
 /* Loop completion                                                    */
 /* ------------------------------------------------------------------ */
 
+static void addr_list_set_port(dpi_addr_list_t *list, uint16_t port) {
+    size_t i;
+
+    if (list == NULL) {
+        return;
+    }
+    for (i = 0; i < list->count && i < DPI_MAX_RESOLVED_ADDRS; i++) {
+        set_port(&list->addrs[i], port);
+    }
+}
+
 static void completion_run(void *p) {
     dns_completion_t *c = (dns_completion_t *)p;
-    c->cb(c->user, c->err, c->err == 0 ? &c->addr : NULL, c->addrlen);
+    c->cb(c->user, c->err, c->err == 0 ? &c->addrs : NULL);
 }
 
 static void completion_free(void *p) {
@@ -929,6 +974,12 @@ static void completion_free(void *p) {
 static void dns_job_free(void *p) {
     dns_job_t *job = (dns_job_t *)p;
     if (job != NULL) {
+        dns_waiter_t *w = job->waiters;
+        while (w != NULL) {
+            dns_waiter_t *next = w->next;
+            free(w);
+            w = next;
+        }
         free(job->host);
         free(job);
     }
@@ -936,21 +987,32 @@ static void dns_job_free(void *p) {
 
 static void dns_job_completion_run(void *p) {
     dns_job_t *job = (dns_job_t *)p;
-    job->cb(job->user, job->result_err,
-            job->result_err == 0 ? &job->result_addr : NULL,
-            job->result_len);
+    const dpi_addr_list_t *list =
+        job->result_err == 0 ? &job->result_addrs : NULL;
+    dns_waiter_t *w;
+
+    job->cb(job->user, job->result_err, list);
+    for (w = job->waiters; w != NULL; w = w->next) {
+        if (job->result_err == 0) {
+            dpi_addr_list_t copy = job->result_addrs;
+            addr_list_set_port(&copy, w->port);
+            w->cb(w->user, 0, &copy);
+        } else {
+            w->cb(w->user, job->result_err, NULL);
+        }
+    }
 }
 
 static int post_job_result(dpi_dns_t *dns, dns_job_t *job, int err,
-                           const struct sockaddr_storage *ss, socklen_t slen) {
+                           const dpi_addr_list_t *list) {
     job->result_err = err;
-    job->result_len = 0;
+    memset(&job->result_addrs, 0, sizeof(job->result_addrs));
     if (err == 0) {
-        if (ss == NULL || slen == 0 || slen > sizeof(job->result_addr)) {
+        if (list == NULL || list->count == 0 ||
+            list->count > DPI_MAX_RESOLVED_ADDRS) {
             job->result_err = -EINVAL;
         } else {
-            memcpy(&job->result_addr, ss, slen);
-            job->result_len = slen;
+            job->result_addrs = *list;
         }
     }
     job->completion_task.cb = dns_job_completion_run;
@@ -960,7 +1022,7 @@ static int post_job_result(dpi_dns_t *dns, dns_job_t *job, int err,
 }
 
 static int post_result(dpi_dns_t *dns, dpi_resolve_cb cb, void *user, int err,
-                       const struct sockaddr_storage *ss, socklen_t slen) {
+                       const dpi_addr_list_t *list) {
     dns_completion_t *c = (dns_completion_t *)calloc(1, sizeof(*c));
 
     if (!c) {
@@ -970,11 +1032,11 @@ static int post_result(dpi_dns_t *dns, dpi_resolve_cb cb, void *user, int err,
     c->user = user;
     c->err = err;
     if (err == 0) {
-        if (!ss || slen == 0 || slen > sizeof(c->addr)) {
+        if (!list || list->count == 0 ||
+            list->count > DPI_MAX_RESOLVED_ADDRS) {
             c->err = -EINVAL;
         } else {
-            memcpy(&c->addr, ss, slen);
-            c->addrlen = slen;
+            c->addrs = *list;
         }
     }
     if (dpi_loop_post_cleanup(dns->loop, completion_run, c,
@@ -983,6 +1045,26 @@ static int post_result(dpi_dns_t *dns, dpi_resolve_cb cb, void *user, int err,
         return -ECANCELED;
     }
     return 0;
+}
+
+/* Detach `job` from the inflight list and snapshot its waiter list.
+ * Called by the finishing worker before the result is posted, so no new
+ * waiter can attach after the snapshot (later lookups hit the cache-entry
+ * published before posting, or start a fresh job). */
+static void job_finish_detach(dpi_dns_t *dns, dns_job_t *job) {
+    dns_job_t **pp;
+
+    pthread_mutex_lock(&dns->lock);
+    pp = &dns->inflight;
+    while (*pp != NULL) {
+        if (*pp == job) {
+            *pp = job->inflight_next;
+            break;
+        }
+        pp = &(*pp)->inflight_next;
+    }
+    job->inflight_next = NULL;
+    pthread_mutex_unlock(&dns->lock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1039,60 +1121,102 @@ static int udp_exchange(const struct sockaddr_storage *server,
     }
 
     deadline = dpi_now_ms() + DNS_UDP_TIMEOUT_MS;
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    for (;;) {
-        uint64_t now = dpi_now_ms();
-        int pr;
-        ssize_t r;
+    {
+        uint64_t retransmit_at = dpi_now_ms() + DNS_UDP_RETRANSMIT_MS;
+        uint64_t first_wrong_id_ms = 0;
+        int wrong_id_count = 0;
+        int retransmitted = 0;
 
-        if (now >= deadline) {
-            close(fd);
-            return -ETIMEDOUT;
-        }
-        pr = poll(&pfd, 1, (int)(deadline - now));
-        if (pr < 0) {
-            if (errno == EINTR) {
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        for (;;) {
+            uint64_t now = dpi_now_ms();
+            uint64_t wake_at = deadline;
+            int pr;
+            ssize_t r;
+
+            if (!retransmitted && retransmit_at < wake_at) {
+                wake_at = retransmit_at;
+            }
+            if (first_wrong_id_ms != 0) {
+                uint64_t grace_end = first_wrong_id_ms +
+                                     DNS_UDP_WRONG_ID_GRACE_MS;
+                if (grace_end < wake_at) {
+                    wake_at = grace_end;
+                }
+            }
+            if (now >= wake_at) {
+                if (first_wrong_id_ms != 0 &&
+                    now >= first_wrong_id_ms + DNS_UDP_WRONG_ID_GRACE_MS) {
+                    /* A mismatched (likely injected/spoofed) answer arrived
+                     * but ours did not follow within a short grace: fail
+                     * this qtype as a parse error so the caller tries the
+                     * next qtype quickly instead of pinning a worker for
+                     * the full timeout on every retry. */
+                    close(fd);
+                    return -EPROTO;
+                }
+                if (!retransmitted && now >= retransmit_at) {
+                    retransmitted = 1;
+                    (void)send(fd, query, qlen, 0);
+                    continue;
+                }
+                if (now >= deadline) {
+                    close(fd);
+                    return -ETIMEDOUT;
+                }
                 continue;
             }
-            {
-                int e = errno;
-                close(fd);
-                return -e;
+            pr = poll(&pfd, 1, (int)(wake_at - now));
+            if (pr < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                {
+                    int e = errno;
+                    close(fd);
+                    return -e;
+                }
             }
-        }
-        if (pr == 0) {
-            close(fd);
-            return -ETIMEDOUT;
-        }
-        r = recv(fd, resp, *resp_len, 0);
-        if (r < 0) {
-            if (errno == EINTR) {
+            if (pr == 0) {
+                continue; /* wake_at reached; handled at loop top */
+            }
+            r = recv(fd, resp, *resp_len, 0);
+            if (r < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                {
+                    int e = errno;
+                    close(fd);
+                    return -e;
+                }
+            }
+            if (r < 2 ||
+                (uint16_t)(((uint16_t)resp[0] << 8) | resp[1]) != id) {
+                if (first_wrong_id_ms == 0) {
+                    first_wrong_id_ms = dpi_now_ms();
+                }
+                wrong_id_count++;
+                if (wrong_id_count >= 8) {
+                    close(fd);
+                    return -EPROTO;
+                }
                 continue;
             }
-            {
-                int e = errno;
-                close(fd);
-                return -e;
-            }
+            *resp_len = (size_t)r;
+            *resp_id = id;
+            close(fd);
+            return 0;
         }
-        if (r < 2 || (uint16_t)(((uint16_t)resp[0] << 8) | resp[1]) != id) {
-            /* Stray/mismatched datagram: keep waiting for ours until the
-             * deadline instead of failing this qtype outright. */
-            continue;
-        }
-        *resp_len = (size_t)r;
-        *resp_id = id;
-        close(fd);
-        return 0;
     }
 }
 
 static int udp_resolve(const struct sockaddr_storage *server,
                        socklen_t server_len, const char *host,
-                       struct sockaddr_storage *ss, socklen_t *slen,
-                       uint32_t *ttl_out, int *err_out) {
+                       dpi_addr_list_t *list, uint32_t *ttl_out,
+                       int *err_out) {
     static const uint16_t types[2] = {1, 28}; /* A, AAAA */
     size_t t;
     int last_err = -EHOSTUNREACH;
@@ -1109,6 +1233,9 @@ static int udp_resolve(const struct sockaddr_storage *server,
         rc = udp_exchange(server, server_len, host, types[t], resp, &rlen, &id);
         if (rc != 0) {
             last_err = rc;
+            if (rc == -EPROTO) {
+                continue; /* spoofed/mismatched answer: try next qtype */
+            }
             break; /* transport error (e.g. timeout/refused); fail fast */
         }
         rc = parse_answer_internal(resp, rlen, id, addrs, &count, &ttl);
@@ -1120,9 +1247,23 @@ static int udp_resolve(const struct sockaddr_storage *server,
             last_err = -ENOENT;
             continue;
         }
-        memcpy(ss, &addrs[0], sizeof(*ss));
-        *slen = family_len(addrs[0].ss_family);
-        if (*slen == 0) {
+        {
+            size_t i;
+            size_t n = 0;
+
+            memset(list, 0, sizeof(*list));
+            for (i = 0; i < count && n < DPI_MAX_RESOLVED_ADDRS; i++) {
+                socklen_t alen = family_len(addrs[i].ss_family);
+                if (alen == 0) {
+                    continue;
+                }
+                memcpy(&list->addrs[n], &addrs[i], sizeof(list->addrs[n]));
+                list->lens[n] = alen;
+                n++;
+            }
+            list->count = n;
+        }
+        if (list->count == 0) {
             last_err = -EPROTO;
             continue;
         }
@@ -1145,11 +1286,11 @@ static int udp_resolve(const struct sockaddr_storage *server,
 /* ------------------------------------------------------------------ */
 
 static int resolve_host(const dns_snapshot_t *snap, struct dpicore *core,
-                        const char *host, struct sockaddr_storage *ss,
-                        socklen_t *slen, uint32_t *ttl_out) {
+                        const char *host, dpi_addr_list_t *list,
+                        uint32_t *ttl_out) {
     if (snap->has_server) {
         int udp_err = 0;
-        if (udp_resolve(&snap->server, snap->server_len, host, ss, slen,
+        if (udp_resolve(&snap->server, snap->server_len, host, list,
                         ttl_out, &udp_err) == 0) {
             return 0;
         }
@@ -1172,7 +1313,10 @@ static int resolve_host(const dns_snapshot_t *snap, struct dpicore *core,
         memset(ip, 0, sizeof(ip));
         rc = snap->doh_fn(host, ip, sizeof(ip), snap->doh_user);
         ip[sizeof(ip) - 1] = '\0';
-        if (rc == 0 && literal_addr(ip, 0, ss, slen) == 0) {
+        memset(list, 0, sizeof(*list));
+        if (rc == 0 &&
+            literal_addr(ip, 0, &list->addrs[0], &list->lens[0]) == 0) {
+            list->count = 1;
             if (ttl_out) {
                 *ttl_out = 0;
             }
@@ -1200,21 +1344,42 @@ static int resolve_host(const dns_snapshot_t *snap, struct dpicore *core,
         hints.ai_socktype = SOCK_STREAM;
         gai_rc = getaddrinfo(host, NULL, &hints, &res);
         if (gai_rc == 0 && res) {
+            memset(list, 0, sizeof(*list));
             for (ai = res; ai; ai = ai->ai_next) {
-                if ((ai->ai_family == AF_INET || ai->ai_family == AF_INET6) &&
-                    ai->ai_addrlen > 0 &&
-                    ai->ai_addrlen <= sizeof(struct sockaddr_storage)) {
-                    memset(ss, 0, sizeof(*ss));
-                    memcpy(ss, ai->ai_addr, ai->ai_addrlen);
-                    *slen = (socklen_t)ai->ai_addrlen;
-                    freeaddrinfo(res);
-                    if (ttl_out) {
-                        *ttl_out = 0;
-                    }
-                    return 0;
+                size_t i;
+                int dup = 0;
+
+                if (list->count >= DPI_MAX_RESOLVED_ADDRS) {
+                    break;
                 }
+                if ((ai->ai_family != AF_INET && ai->ai_family != AF_INET6) ||
+                    ai->ai_addrlen == 0 ||
+                    ai->ai_addrlen > sizeof(struct sockaddr_storage)) {
+                    continue;
+                }
+                for (i = 0; i < list->count; i++) {
+                    if (list->lens[i] == ai->ai_addrlen &&
+                        memcmp(&list->addrs[i], ai->ai_addr,
+                               ai->ai_addrlen) == 0) {
+                        dup = 1;
+                        break;
+                    }
+                }
+                if (dup) {
+                    continue;
+                }
+                memcpy(&list->addrs[list->count], ai->ai_addr,
+                       ai->ai_addrlen);
+                list->lens[list->count] = (socklen_t)ai->ai_addrlen;
+                list->count++;
             }
             freeaddrinfo(res);
+            if (list->count > 0) {
+                if (ttl_out) {
+                    *ttl_out = 0;
+                }
+                return 0;
+            }
         } else if (gai_rc != 0) {
             DPI_LOG(core, DPI_LOG_WARN, "dns: system lookup failed for %s: %s",
                     host, gai_strerror(gai_rc));
@@ -1225,10 +1390,10 @@ static int resolve_host(const dns_snapshot_t *snap, struct dpicore *core,
 
 static void run_job(dpi_dns_t *dns, dns_job_t *job) {
     dns_snapshot_t snap;
-    struct sockaddr_storage ss;
-    socklen_t slen = 0;
+    dpi_addr_list_t list;
     uint32_t ttl = 0;
     uint64_t gen;
+    int cached_err = 0;
 
     memset(&snap, 0, sizeof(snap));
     pthread_mutex_lock(&dns->lock);
@@ -1243,17 +1408,46 @@ static void run_job(dpi_dns_t *dns, dns_job_t *job) {
     snap.cache_ttl_sec = dns->cache_ttl_sec;
     pthread_mutex_unlock(&dns->lock);
 
-    memset(&ss, 0, sizeof(ss));
-    if (resolve_host(&snap, dns->core, job->host, &ss, &slen, &ttl) != 0) {
+    /* Queued duplicates (enqueued before coalescing existed for them, or
+     * racing a just-finished lookup) re-check the cache before paying for
+     * a network lookup. Generation must still match the snapshot. */
+    memset(&list, 0, sizeof(list));
+    if (cache_get(dns, job->host, &list, &cached_err)) {
+        int cur_gen_matches;
+        pthread_mutex_lock(&dns->lock);
+        cur_gen_matches = (dns->cache_gen == gen);
+        pthread_mutex_unlock(&dns->lock);
+        if (cur_gen_matches) {
+            job_finish_detach(dns, job);
+            if (cached_err != 0) {
+                if (post_job_result(dns, job, cached_err, NULL) != 0) {
+                    dns_job_free(job);
+                }
+                return;
+            }
+            addr_list_set_port(&list, job->port);
+            if (post_job_result(dns, job, 0, &list) != 0) {
+                dns_job_free(job);
+            }
+            return;
+        }
+    }
+
+    memset(&list, 0, sizeof(list));
+    if (resolve_host(&snap, dns->core, job->host, &list, &ttl) != 0) {
         DPI_STAT_INC(dns->core, dns_failures);
-        if (post_job_result(dns, job, -EHOSTUNREACH, NULL, 0) != 0) {
+        cache_put(dns, job->host, NULL, -EHOSTUNREACH, 0,
+                  snap.cache_ttl_sec, gen);
+        job_finish_detach(dns, job);
+        if (post_job_result(dns, job, -EHOSTUNREACH, NULL) != 0) {
             dns_job_free(job);
         }
         return;
     }
-    set_port(&ss, job->port);
-    cache_put(dns, job->host, &ss, slen, ttl, snap.cache_ttl_sec, gen);
-    if (post_job_result(dns, job, 0, &ss, slen) != 0) {
+    addr_list_set_port(&list, job->port);
+    cache_put(dns, job->host, &list, 0, ttl, snap.cache_ttl_sec, gen);
+    job_finish_detach(dns, job);
+    if (post_job_result(dns, job, 0, &list) != 0) {
         dns_job_free(job);
     }
 }
@@ -1429,8 +1623,7 @@ void dpi_dns_destroy(dpi_dns_t *dns) {
     dns->qlen = 0;
     while (job) {
         dns_job_t *next = job->next;
-        free(job->host);
-        free(job);
+        dns_job_free(job);
         job = next;
     }
 
@@ -1469,35 +1662,74 @@ void dpi_dns_set_doh(dpi_dns_t *dns, dpi_doh_fn fn, void *user) {
 
 int dpi_dns_resolve(dpi_dns_t *dns, const char *host, uint16_t port,
                     dpi_resolve_cb cb, void *user) {
-    struct sockaddr_storage ss;
-    socklen_t slen = 0;
+    dpi_addr_list_t list;
+    int cached_err = 0;
     dns_job_t *job;
+    dns_waiter_t *waiter;
 
     if (!dns || !host || !*host || !cb) {
         return -EINVAL;
     }
 
-    if (literal_addr(host, port, &ss, &slen) == 0) {
-        return post_result(dns, cb, user, 0, &ss, slen);
+    memset(&list, 0, sizeof(list));
+    if (literal_addr(host, port, &list.addrs[0], &list.lens[0]) == 0) {
+        list.count = 1;
+        return post_result(dns, cb, user, 0, &list);
     }
 
-    if (cache_get(dns, host, &ss, &slen)) {
+    if (cache_get(dns, host, &list, &cached_err)) {
         DPI_STAT_INC(dns->core, dns_cache_hits);
-        set_port(&ss, port);
-        return post_result(dns, cb, user, 0, &ss, slen);
+        if (cached_err != 0) {
+            return post_result(dns, cb, user, cached_err, NULL);
+        }
+        addr_list_set_port(&list, port);
+        return post_result(dns, cb, user, 0, &list);
     }
 
     DPI_STAT_INC(dns->core, dns_cache_misses);
-    DPI_STAT_INC(dns->core, dns_queries);
+
+    /* Coalesce with an identical in-flight lookup: Safari routinely opens
+     * several connections to one host before the first answer lands. */
+    waiter = (dns_waiter_t *)calloc(1, sizeof(*waiter));
+    if (waiter != NULL) {
+        dns_job_t *found = NULL;
+
+        waiter->cb = cb;
+        waiter->user = user;
+        waiter->port = port;
+        pthread_mutex_lock(&dns->lock);
+        if (!dns->stopping) {
+            dns_job_t *j;
+            for (j = dns->inflight; j != NULL; j = j->inflight_next) {
+                if (j->gen == dns->cache_gen && host_equal(j->host, host)) {
+                    found = j;
+                    break;
+                }
+            }
+        }
+        if (found != NULL) {
+            dns_waiter_t **tail = &found->waiters;
+            while (*tail != NULL) {
+                tail = &(*tail)->next;
+            }
+            *tail = waiter;
+        }
+        pthread_mutex_unlock(&dns->lock);
+        if (found != NULL) {
+            return 0;
+        }
+        free(waiter);
+        waiter = NULL;
+    }
 
     job = (dns_job_t *)calloc(1, sizeof(*job));
     if (!job) {
-        return post_result(dns, cb, user, -ENOMEM, NULL, 0);
+        return post_result(dns, cb, user, -ENOMEM, NULL);
     }
     job->host = strdup(host);
     if (!job->host) {
         free(job);
-        return post_result(dns, cb, user, -ENOMEM, NULL, 0);
+        return post_result(dns, cb, user, -ENOMEM, NULL);
     }
     job->port = port;
     job->cb = cb;
@@ -1508,14 +1740,17 @@ int dpi_dns_resolve(dpi_dns_t *dns, const char *host, uint16_t port,
         pthread_mutex_unlock(&dns->lock);
         free(job->host);
         free(job);
-        return post_result(dns, cb, user, -ECANCELED, NULL, 0);
+        return post_result(dns, cb, user, -ECANCELED, NULL);
     }
     if (dns->qlen >= DNS_QUEUE_MAX) {
         pthread_mutex_unlock(&dns->lock);
         free(job->host);
         free(job);
-        return post_result(dns, cb, user, -EBUSY, NULL, 0);
+        return post_result(dns, cb, user, -EBUSY, NULL);
     }
+    job->gen = dns->cache_gen;
+    job->inflight_next = dns->inflight;
+    dns->inflight = job;
     if (dns->tail) {
         dns->tail->next = job;
     } else {
@@ -1523,6 +1758,7 @@ int dpi_dns_resolve(dpi_dns_t *dns, const char *host, uint16_t port,
     }
     dns->tail = job;
     dns->qlen++;
+    DPI_STAT_INC(dns->core, dns_queries);
     pthread_cond_signal(&dns->cond);
     pthread_mutex_unlock(&dns->lock);
     return 0;

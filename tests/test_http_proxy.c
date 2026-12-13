@@ -2,8 +2,10 @@
 #include "test_util.h"
 
 #include "internal.h"
+#include "test_tls_build.h"
 
 #include <arpa/inet.h>
+#include <time.h>
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -405,6 +407,29 @@ static void *t_upstream_main(void *arg) {
                 break;
             }
             up->len += (size_t)n;
+        }
+        close(fd);
+        return NULL;
+    }
+
+    if (up->mode == 5) {
+        /* Read one flight (short idle timeout), then reply OK. */
+        memset(&tv, 0, sizeof(tv));
+        tv.tv_sec = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        for (;;) {
+            ssize_t n =
+                recv(fd, up->buf + up->len, sizeof(up->buf) - 1 - up->len, 0);
+            if (n <= 0) {
+                break;
+            }
+            up->len += (size_t)n;
+            up->buf[up->len] = '\0';
+        }
+        {
+            static const char resp[] =
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK";
+            (void)t_send_all(fd, resp, sizeof(resp) - 1);
         }
         close(fd);
         return NULL;
@@ -844,6 +869,685 @@ static void test_http_listener(void) {
     dpicore_destroy(core);
 }
 
+/* ---------- Safari-shaped patterns (regression) ---------- */
+
+static size_t strip_tls_records(const uint8_t *in, size_t len, uint8_t *out,
+                                size_t cap, unsigned *nrec) {
+    size_t off = 0;
+    size_t used = 0;
+
+    *nrec = 0;
+    while (off + 5 <= len) {
+        size_t blen = ((size_t)in[off + 3] << 8) | in[off + 4];
+        if (in[off] != 0x16 || blen > len - off - 5 ||
+            used + blen > cap) {
+            break;
+        }
+        memcpy(out + used, in + off + 5, blen);
+        used += blen;
+        off += 5 + blen;
+        (*nrec)++;
+    }
+    return used;
+}
+
+/* field: 0 = tls_rec_split_applied, 1 = tls_sni_parsed, 2 = connections_failed */
+static int t_wait_stat_ge(dpicore_t *core, int field, uint64_t target,
+                          uint32_t timeout_ms) {
+    uint64_t deadline = dpi_now_ms() + timeout_ms;
+
+    while (dpi_now_ms() < deadline) {
+        dpi_stats_t st;
+        uint64_t v = 0;
+        struct timespec ts = {0, 10 * 1000 * 1000};
+
+        if (dpicore_get_stats(core, &st) == 0) {
+            v = field == 0 ? st.tls_rec_split_applied
+                : field == 1 ? st.tls_sni_parsed
+                             : st.connections_failed;
+        }
+        if (v >= target) {
+            return 1;
+        }
+        nanosleep(&ts, NULL);
+    }
+    return 0;
+}
+
+struct gated_doh_http {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int open;
+    int entered;
+};
+
+static int doh_gated_http(const char *hostname, char *ip_out, size_t ip_len,
+                          void *user) {
+    struct gated_doh_http *g = (struct gated_doh_http *)user;
+
+    if (strncmp(hostname, "gate", 4) == 0) {
+        pthread_mutex_lock(&g->mu);
+        g->entered++;
+        pthread_cond_broadcast(&g->cv);
+        while (!g->open) {
+            pthread_cond_wait(&g->cv, &g->mu);
+        }
+        pthread_mutex_unlock(&g->mu);
+    }
+    if (ip_len < 10) {
+        return -1;
+    }
+    memcpy(ip_out, "127.0.0.1", 10);
+    return 0;
+}
+
+struct t_echo {
+    int lfd;
+    uint16_t port;
+    int stop;
+};
+
+static void *t_echo_main(void *arg) {
+    struct t_echo *e = (struct t_echo *)arg;
+
+    while (!__atomic_load_n(&e->stop, __ATOMIC_ACQUIRE)) {
+        struct pollfd pfd;
+        int fd;
+        struct timeval tv;
+        char buf[256];
+        ssize_t n;
+
+        pfd.fd = e->lfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 50) <= 0) {
+            continue;
+        }
+        fd = accept(e->lfd, NULL, NULL);
+        if (fd < 0) {
+            continue;
+        }
+        memset(&tv, 0, sizeof(tv));
+        tv.tv_sec = 3;
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        n = recv(fd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            char reply[300];
+            int rn = snprintf(reply, sizeof(reply), "OK:%.*s", (int)n, buf);
+            if (rn > 0) {
+                (void)t_send_all(fd, reply, (size_t)rn);
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+/* Mock UDP DNS returning [127.0.0.2, 127.0.0.1] for any A query: the first
+ * candidate has no listener (fast refusal), the second is the echo server. */
+struct mock_dns_fb {
+    int fd;
+    uint16_t port;
+    int stop;
+};
+
+static void *mock_dns_fb_main(void *arg) {
+    struct mock_dns_fb *m = (struct mock_dns_fb *)arg;
+
+    while (!__atomic_load_n(&m->stop, __ATOMIC_ACQUIRE)) {
+        struct pollfd pfd;
+        uint8_t req[512];
+        uint8_t resp[512];
+        struct sockaddr_storage peer;
+        socklen_t peerlen = sizeof(peer);
+        ssize_t n;
+        size_t off;
+        size_t qend;
+        int k;
+
+        pfd.fd = m->fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 50) <= 0) {
+            continue;
+        }
+        n = recvfrom(m->fd, req, sizeof(req), 0, (struct sockaddr *)&peer,
+                     &peerlen);
+        if (n < 17) {
+            continue;
+        }
+        off = 12;
+        while (off < (size_t)n && req[off] != 0) {
+            off += 1u + req[off];
+        }
+        qend = off + 5; /* terminating zero + qtype/qclass */
+        if (qend > (size_t)n || qend + 32 > sizeof(resp)) {
+            continue;
+        }
+        memcpy(resp, req, qend);
+        resp[2] = 0x81;
+        resp[3] = 0x80;
+        resp[6] = 0;
+        resp[7] = 2; /* ANCOUNT */
+        off = qend;
+        for (k = 0; k < 2; k++) {
+            static const uint8_t ips[2][4] = {{127, 0, 0, 2}, {127, 0, 0, 1}};
+            resp[off++] = 0xC0;
+            resp[off++] = 0x0C;
+            resp[off++] = 0;
+            resp[off++] = 1;
+            resp[off++] = 0;
+            resp[off++] = 1;
+            resp[off++] = 0;
+            resp[off++] = 0;
+            resp[off++] = 0;
+            resp[off++] = 120;
+            resp[off++] = 0;
+            resp[off++] = 4;
+            memcpy(resp + off, ips[k], 4);
+            off += 4;
+        }
+        (void)sendto(m->fd, resp, off, 0, (const struct sockaddr *)&peer,
+                     peerlen);
+    }
+    return NULL;
+}
+
+struct gated_client {
+    uint16_t proxy_port;
+    uint16_t up_port;
+    char host[64];
+    char token[16];
+    int ok;
+};
+
+static void *gated_client_main(void *arg) {
+    struct gated_client *gc = (struct gated_client *)arg;
+    char req[256];
+    char resp[4096];
+    int rn;
+    int fd = t_connect_port(gc->proxy_port);
+
+    if (fd < 0) {
+        return NULL;
+    }
+    rn = snprintf(req, sizeof(req),
+                  "CONNECT %s:%u HTTP/1.1\r\nHost: %s:%u\r\n\r\n", gc->host,
+                  (unsigned)gc->up_port, gc->host, (unsigned)gc->up_port);
+    if (rn <= 0 || t_send_all(fd, req, (size_t)rn) != 0) {
+        close(fd);
+        return NULL;
+    }
+    (void)t_read_until(fd, resp, sizeof(resp), "\r\n\r\n");
+    if (strstr(resp, "200") == NULL) {
+        close(fd);
+        return NULL;
+    }
+    if (t_send_all(fd, gc->token, strlen(gc->token)) != 0) {
+        close(fd);
+        return NULL;
+    }
+    (void)t_read_until(fd, resp, sizeof(resp), gc->token);
+    gc->ok = strstr(resp, gc->token) != NULL;
+    close(fd);
+    return NULL;
+}
+
+static void test_safari_patterns(void) {
+    dpi_config_t cfg;
+    dpicore_t *core;
+    uint16_t http_port;
+    uint8_t ch[8192];
+    size_t ch_len = 0;
+
+    dpi_config_default(&cfg);
+    cfg.enable_http = true;
+    cfg.enable_socks = false;
+    cfg.enable_pac = false;
+    cfg.http_port = 0;
+    cfg.socks_port = 0;
+    cfg.pac_port = 0;
+    dpi_config_apply_preset(&cfg, DPI_PRESET_TLS_TCP_SPLIT);
+
+    core = dpicore_create(&cfg, NULL, NULL);
+    T_CHECK(core != NULL);
+    if (core == NULL) {
+        return;
+    }
+    T_CHECK_EQ(dpicore_start(core), 0);
+    http_port = dpicore_http_port(core);
+    T_CHECK(http_port != 0);
+
+    T_CHECK_EQ(build_clienthello(ch, sizeof(ch), &ch_len, "safari.example",
+                                 1, 1216, 0, 1, 0, 16),
+               0);
+    T_CHECK(ch_len > 1300);
+
+    /* Cases: 0 = CONNECT+ClientHello pipelined in one send,
+     *        1 = ClientHello fragmented across writes straddling the
+     *            initial-wait deadline,
+     *        2 = handshake fragmented across two TLS records. */
+    {
+        int tc;
+
+        for (tc = 0; tc < 4; tc++) {
+            struct t_upstream up;
+            pthread_t th;
+            int fd;
+            char resp[4096];
+            uint8_t stripped[8192];
+            uint8_t expect[8192];
+            size_t expect_len = 0;
+            unsigned nrec = 0;
+            size_t body_len;
+            dpi_stats_t before;
+            int up_rc;
+
+            T_CHECK_EQ(dpicore_get_stats(core, &before), 0);
+
+            up_rc = t_start_upstream(&up, 5, &th);
+            T_CHECK_EQ(up_rc, 0);
+            fd = t_connect_port(http_port);
+            T_CHECK(fd >= 0);
+            if (fd >= 0 && up_rc == 0 && ch_len > 0) {
+                char head[256];
+                int hn = snprintf(head, sizeof(head),
+                                  "CONNECT 127.0.0.1:%u HTTP/1.1\r\n"
+                                  "Host: 127.0.0.1:%u\r\n\r\n",
+                                  (unsigned)up.port, (unsigned)up.port);
+                T_CHECK(hn > 0);
+                if (tc == 0) {
+                    uint8_t *flight = (uint8_t *)malloc((size_t)hn + ch_len);
+                    T_CHECK(flight != NULL);
+                    if (flight != NULL) {
+                        memcpy(flight, head, (size_t)hn);
+                        memcpy(flight + hn, ch, ch_len);
+                        T_CHECK_EQ(t_send_all(fd, flight,
+                                              (size_t)hn + ch_len),
+                                   0);
+                        free(flight);
+                    }
+                } else {
+                    T_CHECK_EQ(t_send_all(fd, head, (size_t)hn), 0);
+                    T_CHECK(t_read_until(fd, resp, sizeof(resp),
+                                         "\r\n\r\n") > 0);
+                    T_CHECK(strstr(resp, "200") != NULL);
+                    if (tc == 1) {
+                        struct timespec ts = {0, 300 * 1000 * 1000};
+                        T_CHECK_EQ(t_send_all(fd, ch, ch_len / 2), 0);
+                        nanosleep(&ts, NULL);
+                        T_CHECK_EQ(t_send_all(fd, ch + ch_len / 2,
+                                              ch_len - ch_len / 2),
+                                   0);
+                    } else {
+                        uint8_t recs[8192];
+                        size_t blen = ch_len - 5;
+                        size_t split = 100;
+                        size_t pos = 0;
+
+                        recs[pos++] = 0x16;
+                        recs[pos++] = 0x03;
+                        recs[pos++] = 0x01;
+                        recs[pos++] = (uint8_t)(split >> 8);
+                        recs[pos++] = (uint8_t)(split & 0xffu);
+                        memcpy(recs + pos, ch + 5, split);
+                        pos += split;
+                        {
+                            size_t rec2 = blen - split;
+                            const char *extra = NULL;
+                            size_t extra_len = 0;
+
+                            if (tc == 3) {
+                                /* Co-recorded bytes after the handshake
+                                 * message: defrag must refuse and the
+                                 * stream must stay byte-identical. */
+                                extra = "EXTRA";
+                                extra_len = 5;
+                            }
+                            recs[pos++] = 0x16;
+                            recs[pos++] = 0x03;
+                            recs[pos++] = 0x01;
+                            recs[pos++] =
+                                (uint8_t)((rec2 + extra_len) >> 8);
+                            recs[pos++] =
+                                (uint8_t)((rec2 + extra_len) & 0xffu);
+                            memcpy(recs + pos, ch + 5 + split, rec2);
+                            pos += rec2;
+                            if (extra_len > 0) {
+                                memcpy(recs + pos, extra, extra_len);
+                                pos += extra_len;
+                            }
+                        }
+                        memcpy(expect, recs, pos);
+                        expect_len = pos;
+                        T_CHECK_EQ(t_send_all(fd, recs, pos), 0);
+                    }
+                }
+                T_CHECK(t_read_until(fd, resp, sizeof(resp), "OK") > 0);
+            }
+            if (fd >= 0) {
+                close(fd);
+            }
+            if (up_rc == 0) {
+                pthread_join(th, NULL);
+                close(up.lfd);
+            }
+            if (tc == 3) {
+                T_CHECK_EQ(up.len, expect_len);
+                if (up.len == expect_len) {
+                    T_CHECK_MEM_EQ(up.buf, expect, expect_len);
+                }
+            } else {
+                body_len = strip_tls_records((const uint8_t *)up.buf, up.len,
+                                             stripped, sizeof(stripped),
+                                             &nrec);
+                T_CHECK(nrec >= 2);
+                T_CHECK_EQ(body_len, ch_len - 5);
+                if (body_len == ch_len - 5) {
+                    T_CHECK_MEM_EQ(stripped, ch + 5, body_len);
+                }
+                T_CHECK(t_wait_stat_ge(core, 0,
+                                       before.tls_rec_split_applied + 1,
+                                       5000));
+                T_CHECK(t_wait_stat_ge(core, 1, before.tls_sni_parsed + 1,
+                                       5000));
+            }
+        }
+    }
+
+    /* Connect deadline: a silently filtered upstream must fail the tunnel
+     * at the connect deadline, not hang on kernel SYN retries. */
+    {
+        dpi_stats_t before;
+        int fd;
+        char req[256];
+        char resp[4096];
+        int rn;
+        uint64_t start;
+        int closed = 0;
+
+        T_CHECK_EQ(dpicore_get_stats(core, &before), 0);
+        fd = t_connect_port(http_port);
+        T_CHECK(fd >= 0);
+        if (fd >= 0) {
+            rn = snprintf(req, sizeof(req),
+                          "CONNECT 192.0.2.1:65001 HTTP/1.1\r\n"
+                          "Host: 192.0.2.1:65001\r\n\r\n");
+            T_CHECK(rn > 0);
+            T_CHECK_EQ(t_send_all(fd, req, (size_t)rn), 0);
+            (void)t_read_until(fd, resp, sizeof(resp), "\r\n\r\n");
+            start = dpi_now_ms();
+            while (dpi_now_ms() - start < 15000 && !closed) {
+                struct pollfd pfd;
+                int pr;
+
+                pfd.fd = fd;
+                pfd.events = POLLIN;
+                pfd.revents = 0;
+                pr = poll(&pfd, 1, 200);
+                if (pr > 0 && (pfd.revents & (POLLHUP | POLLERR)) != 0) {
+                    closed = 1;
+                    break;
+                }
+                if (pr > 0 && (pfd.revents & POLLIN) != 0) {
+                    char b;
+                    ssize_t n = recv(fd, &b, 1, 0);
+                    if (n == 0) {
+                        closed = 1;
+                    } else if (n < 0 && errno != EAGAIN &&
+                               errno != EWOULDBLOCK && errno != EINTR) {
+                        closed = 1;
+                    }
+                }
+            }
+            T_CHECK(closed);
+            T_CHECK(dpi_now_ms() - start < 15000);
+            T_CHECK(t_wait_stat_ge(core, 2, before.connections_failed + 1,
+                                   5000));
+            close(fd);
+        }
+    }
+
+    dpicore_stop(core);
+    dpicore_destroy(core);
+
+    /* Gated DNS isolation: two lookups blocked in DoH must not starve a
+     * third fast lookup behind only-2 workers. */
+    {
+        struct gated_doh_http g;
+        struct t_echo echo;
+        pthread_t eth;
+        pthread_t t1;
+        pthread_t t2;
+        struct gated_client gc1;
+        struct gated_client gc2;
+        dpi_config_t cfg2;
+        dpicore_t *core2;
+        uint16_t proxy2;
+        uint64_t deadline;
+        int entered = 0;
+        int fast_done = 0;
+
+        memset(&g, 0, sizeof(g));
+        pthread_mutex_init(&g.mu, NULL);
+        pthread_cond_init(&g.cv, NULL);
+
+        memset(&echo, 0, sizeof(echo));
+        echo.lfd = socket(AF_INET, SOCK_STREAM, 0);
+        T_CHECK(echo.lfd >= 0);
+        if (echo.lfd >= 0) {
+            struct sockaddr_in sin;
+            socklen_t slen = sizeof(sin);
+            int one = 1;
+
+            memset(&sin, 0, sizeof(sin));
+            sin.sin_family = AF_INET;
+            sin.sin_addr.s_addr = htonl(0x7f000001u);
+            (void)setsockopt(echo.lfd, SOL_SOCKET, SO_REUSEADDR, &one,
+                              sizeof(one));
+            T_CHECK_EQ(bind(echo.lfd, (struct sockaddr *)&sin, sizeof(sin)),
+                       0);
+            T_CHECK_EQ(listen(echo.lfd, 16), 0);
+            T_CHECK_EQ(getsockname(echo.lfd, (struct sockaddr *)&sin,
+                                   &slen),
+                       0);
+            echo.port = ntohs(sin.sin_port);
+            T_CHECK_EQ(pthread_create(&eth, NULL, t_echo_main, &echo), 0);
+        }
+
+        dpi_config_default(&cfg2);
+        cfg2.enable_http = true;
+        cfg2.enable_socks = false;
+        cfg2.enable_pac = false;
+        cfg2.http_port = 0;
+        cfg2.socks_port = 0;
+        cfg2.pac_port = 0;
+        cfg2.flags = 0;
+        dpi_config_set_dns_server(&cfg2, "https://1.1.1.1/dns-query");
+        core2 = dpicore_create(&cfg2, NULL, NULL);
+        T_CHECK(core2 != NULL);
+        if (core2 == NULL) {
+            __atomic_store_n(&echo.stop, 1, __ATOMIC_RELEASE);
+            pthread_join(eth, NULL);
+            close(echo.lfd);
+            pthread_mutex_destroy(&g.mu);
+            pthread_cond_destroy(&g.cv);
+            return;
+        }
+        dpicore_set_doh_callback(core2, doh_gated_http, &g);
+        T_CHECK_EQ(dpicore_start(core2), 0);
+        proxy2 = dpicore_http_port(core2);
+
+        memset(&gc1, 0, sizeof(gc1));
+        memset(&gc2, 0, sizeof(gc2));
+        gc1.proxy_port = proxy2;
+        gc1.up_port = echo.port;
+        snprintf(gc1.host, sizeof(gc1.host), "gate1.test");
+        snprintf(gc1.token, sizeof(gc1.token), "TOKG1");
+        gc2.proxy_port = proxy2;
+        gc2.up_port = echo.port;
+        snprintf(gc2.host, sizeof(gc2.host), "gate2.test");
+        snprintf(gc2.token, sizeof(gc2.token), "TOKG2");
+        T_CHECK_EQ(pthread_create(&t1, NULL, gated_client_main, &gc1), 0);
+        T_CHECK_EQ(pthread_create(&t2, NULL, gated_client_main, &gc2), 0);
+
+        deadline = dpi_now_ms() + 5000;
+        while (dpi_now_ms() < deadline) {
+            pthread_mutex_lock(&g.mu);
+            entered = g.entered;
+            pthread_mutex_unlock(&g.mu);
+            if (entered >= 2) {
+                break;
+            }
+            {
+                struct timespec ts = {0, 5 * 1000 * 1000};
+                nanosleep(&ts, NULL);
+            }
+        }
+        T_CHECK(entered >= 2);
+
+        /* Fast lookup completes while both gated lookups still block. */
+        {
+            struct gated_client fast;
+
+            memset(&fast, 0, sizeof(fast));
+            fast.proxy_port = proxy2;
+            fast.up_port = echo.port;
+            snprintf(fast.host, sizeof(fast.host), "fast.test");
+            snprintf(fast.token, sizeof(fast.token), "TOKFAST");
+            gated_client_main(&fast);
+            fast_done = fast.ok;
+        }
+        T_CHECK(fast_done);
+
+        pthread_mutex_lock(&g.mu);
+        g.open = 1;
+        pthread_cond_broadcast(&g.cv);
+        pthread_mutex_unlock(&g.mu);
+        pthread_join(t1, NULL);
+        pthread_join(t2, NULL);
+        T_CHECK(gc1.ok);
+        T_CHECK(gc2.ok);
+
+        dpicore_stop(core2);
+        dpicore_destroy(core2);
+        __atomic_store_n(&echo.stop, 1, __ATOMIC_RELEASE);
+        pthread_join(eth, NULL);
+        close(echo.lfd);
+        pthread_mutex_destroy(&g.mu);
+        pthread_cond_destroy(&g.cv);
+    }
+
+    /* Multi-candidate fallback: first A record refuses, second wins. */
+    {
+        struct mock_dns_fb mock;
+        pthread_t mth;
+        struct t_echo echo2;
+        pthread_t eth2;
+        dpi_config_t cfg3;
+        dpicore_t *core3;
+        char server[64];
+        uint64_t start;
+        int echoed = 0;
+
+        memset(&mock, 0, sizeof(mock));
+        mock.fd = socket(AF_INET, SOCK_DGRAM, 0);
+        T_CHECK(mock.fd >= 0);
+        if (mock.fd >= 0) {
+            struct sockaddr_in sin;
+            socklen_t slen = sizeof(sin);
+
+            memset(&sin, 0, sizeof(sin));
+            sin.sin_family = AF_INET;
+            sin.sin_addr.s_addr = htonl(0x7f000001u);
+            T_CHECK_EQ(bind(mock.fd, (struct sockaddr *)&sin, sizeof(sin)),
+                       0);
+            T_CHECK_EQ(getsockname(mock.fd, (struct sockaddr *)&sin,
+                                   &slen),
+                       0);
+            mock.port = ntohs(sin.sin_port);
+            T_CHECK_EQ(pthread_create(&mth, NULL, mock_dns_fb_main, &mock),
+                       0);
+        }
+
+        memset(&echo2, 0, sizeof(echo2));
+        echo2.lfd = socket(AF_INET, SOCK_STREAM, 0);
+        T_CHECK(echo2.lfd >= 0);
+        if (echo2.lfd >= 0) {
+            struct sockaddr_in sin;
+            socklen_t slen = sizeof(sin);
+            int one = 1;
+
+            memset(&sin, 0, sizeof(sin));
+            sin.sin_family = AF_INET;
+            sin.sin_addr.s_addr = htonl(0x7f000001u);
+            (void)setsockopt(echo2.lfd, SOL_SOCKET, SO_REUSEADDR, &one,
+                              sizeof(one));
+            T_CHECK_EQ(bind(echo2.lfd, (struct sockaddr *)&sin,
+                            sizeof(sin)),
+                       0);
+            T_CHECK_EQ(listen(echo2.lfd, 16), 0);
+            T_CHECK_EQ(getsockname(echo2.lfd, (struct sockaddr *)&sin,
+                                   &slen),
+                       0);
+            echo2.port = ntohs(sin.sin_port);
+            T_CHECK_EQ(pthread_create(&eth2, NULL, t_echo_main, &echo2), 0);
+        }
+
+        dpi_config_default(&cfg3);
+        cfg3.enable_http = true;
+        cfg3.enable_socks = false;
+        cfg3.enable_pac = false;
+        cfg3.http_port = 0;
+        cfg3.socks_port = 0;
+        cfg3.pac_port = 0;
+        cfg3.flags = 0;
+        snprintf(server, sizeof(server), "127.0.0.1:%u",
+                 (unsigned)mock.port);
+        dpi_config_set_dns_server(&cfg3, server);
+        core3 = dpicore_create(&cfg3, NULL, NULL);
+        T_CHECK(core3 != NULL);
+        if (core3 != NULL) {
+            char req[256];
+            char resp[4096];
+            int rn;
+            int fd;
+
+            T_CHECK_EQ(dpicore_start(core3), 0);
+            start = dpi_now_ms();
+            fd = t_connect_port(dpicore_http_port(core3));
+            T_CHECK(fd >= 0);
+            if (fd >= 0) {
+                rn = snprintf(req, sizeof(req),
+                              "CONNECT fallback.example:%u HTTP/1.1\r\n"
+                              "Host: fallback.example:%u\r\n\r\n",
+                              (unsigned)echo2.port, (unsigned)echo2.port);
+                T_CHECK(rn > 0);
+                T_CHECK_EQ(t_send_all(fd, req, (size_t)rn), 0);
+                (void)t_read_until(fd, resp, sizeof(resp), "\r\n\r\n");
+                T_CHECK_EQ(t_send_all(fd, "TOKFB", 5), 0);
+                (void)t_read_until(fd, resp, sizeof(resp), "TOKFB");
+                echoed = strstr(resp, "TOKFB") != NULL;
+                close(fd);
+            }
+            T_CHECK(echoed);
+            T_CHECK(dpi_now_ms() - start < 5000);
+            dpicore_stop(core3);
+            dpicore_destroy(core3);
+        }
+        __atomic_store_n(&echo2.stop, 1, __ATOMIC_RELEASE);
+        if (echo2.lfd >= 0) {
+            pthread_join(eth2, NULL);
+            close(echo2.lfd);
+        }
+        __atomic_store_n(&mock.stop, 1, __ATOMIC_RELEASE);
+        if (mock.fd >= 0) {
+            pthread_join(mth, NULL);
+            close(mock.fd);
+        }
+    }
+}
+
 int test_http_proxy_suite(void) {
     T_SUITE_BEGIN("http_proxy");
     test_connect();
@@ -853,5 +1557,6 @@ int test_http_proxy_suite(void) {
     test_partial();
     test_rewrite();
     test_http_listener();
+    test_safari_patterns();
     return g_failures;
 }

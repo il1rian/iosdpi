@@ -889,6 +889,34 @@
         }
       }
     },
+    "China (12 URLs)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "China (12 URLs)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Китай (12 URL)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中国（12 个 URL）"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çin (12 URL)"
+          }
+        }
+      }
+    },
     "Choose System Default, an encrypted DoH provider, or Custom DoH (https://…) / UDP (ip or ip:port).": {
       "localizations": {
         "en": {
@@ -2149,30 +2177,30 @@
         }
       }
     },
-    "Every request is probed sequentially through 127.0.0.1:%llu. Scheme defaults to https:// if omitted.": {
+    "Every request is probed sequentially through 127.0.0.1:%llu. Scheme defaults to https:// if omitted. Region lists include 2 controls first; a full run may take several minutes if requests time out.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Every request is probed sequentially through 127.0.0.1:%llu. Scheme defaults to https:// if omitted."
+            "value": "Every request is probed sequentially through 127.0.0.1:%llu. Scheme defaults to https:// if omitted. Region lists include 2 controls first; a full run may take several minutes if requests time out."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Каждый запрос последовательно проверяется через 127.0.0.1:%llu. Если схема не указана, используется https://."
+            "value": "Каждый запрос последовательно проверяется через 127.0.0.1:%llu. Если схема не указана, используется https://. Списки по регионам начинаются с 2 контрольных сайтов; полный запуск может занять несколько минут, если запросы завершаются по тайм-ауту."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "每个请求都会依次通过 127.0.0.1:%llu 进行探测。省略协议时默认使用 https://。"
+            "value": "每个请求都会依次通过 127.0.0.1:%llu 进行探测。省略协议时默认使用 https://。地区列表以 2 个对照网址开头；如果请求超时，完整运行可能需要几分钟。"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Her istek 127.0.0.1:%llu üzerinden sırayla yoklanır. Şema belirtilmezse https:// varsayılır."
+            "value": "Her istek 127.0.0.1:%llu üzerinden sırayla yoklanır. Şema belirtilmezse https:// varsayılır. Bölge listeleri 2 kontrol sitesiyle başlar; istekler zaman aşımına uğrarsa tam çalıştırma birkaç dakika sürebilir."
           }
         }
       }
@@ -2997,6 +3025,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Canlı istatistikler"
+          }
+        }
+      }
+    },
+    "Load region list": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load region list"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузить список по региону"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载地区列表"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bölge listesini yükle"
           }
         }
       }
@@ -4201,6 +4257,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çalışıyor"
+          }
+        }
+      }
+    },
+    "Russia (12 URLs)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Russia (12 URLs)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Россия (12 URL)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "俄罗斯（12 个 URL）"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rusya (12 URL)"
           }
         }
       }
@@ -6153,6 +6237,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sorun Giderme"
+          }
+        }
+      }
+    },
+    "Turkey (12 URLs)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turkey (12 URLs)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Турция (12 URL)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "土耳其（12 个 URL）"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Türkiye (12 URL)"
           }
         }
       }

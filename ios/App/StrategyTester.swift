@@ -143,8 +143,12 @@ final class StrategyTester: ObservableObject {
             "ProxyAutoConfigEnable": 0
         ]
         configuration.connectionProxyDictionary = proxy
-        configuration.timeoutIntervalForRequest = 12
-        configuration.timeoutIntervalForResource = 20
+        // 10s first-byte / 15s total bounds an unreachable (blackholed)
+        // probe so a 12-URL x 6-preset run stays practical; identical for
+        // every preset/URL, so comparisons stay fair.
+        let requestTimeout = 10.0
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = 15
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
@@ -155,7 +159,7 @@ final class StrategyTester: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 12
+        request.timeoutInterval = requestTimeout
 
         let started = Date()
         do {
@@ -209,6 +213,79 @@ final class StrategyTester: ObservableObject {
         case -1205: return "clientCertificateRejected"
         case -1206: return "clientCertificateRequired"
         default: return "NSURLError"
+        }
+    }
+}
+
+/// Predefined Strategy Tester URL lists per region: 2 non-blocked control
+/// sites first (reachable under every preset; if a control fails, the
+/// network/DNS is at fault, not the preset), then 10 widely reported
+/// blocked sites for that region. URLs are code constants, not localized.
+enum TesterRegionList: String, CaseIterable, Identifiable {
+    case turkey
+    case russia
+    case china
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .turkey:
+            return String(localized: "Turkey (12 URLs)")
+        case .russia:
+            return String(localized: "Russia (12 URLs)")
+        case .china:
+            return String(localized: "China (12 URLs)")
+        }
+    }
+
+    var urls: [String] {
+        switch self {
+        case .turkey:
+            return [
+                "https://example.com",
+                "https://cloudflare.com",
+                "https://discord.com",
+                "https://pornhub.com",
+                "https://jav.guru",
+                "https://pastebin.com",
+                "https://roblox.com",
+                "https://xhamster.com",
+                "https://xvideos.com",
+                "https://dailymotion.com",
+                "https://archive.org",
+                "https://medium.com"
+            ]
+        case .russia:
+            return [
+                "https://example.com",
+                "https://cloudflare.com",
+                "https://discord.com",
+                "https://facebook.com",
+                "https://instagram.com",
+                "https://linkedin.com",
+                "https://x.com",
+                "https://signal.org",
+                "https://pornhub.com",
+                "https://meduza.io",
+                "https://dw.com",
+                "https://proton.me"
+            ]
+        case .china:
+            return [
+                "https://example.com",
+                "https://cloudflare.com",
+                "https://google.com",
+                "https://youtube.com",
+                "https://facebook.com",
+                "https://x.com",
+                "https://instagram.com",
+                "https://en.wikipedia.org",
+                "https://signal.org",
+                "https://telegram.org",
+                "https://dropbox.com",
+                "https://bbc.com"
+            ]
         }
     }
 }
@@ -357,6 +434,20 @@ struct StrategyTesterView: View {
                 }
             }
 
+            Menu {
+                ForEach(TesterRegionList.allCases) { region in
+                    Button(region.displayName) {
+                        Haptics.impact(.light)
+                        urlValidationError = nil
+                        model.replaceTesterURLs(with: region.urls)
+                    }
+                }
+            } label: {
+                Label("Load region list", systemImage: "globe")
+            }
+            .font(.footnote)
+            .disabled(model.isTesting)
+
             if model.testerURLs != ["https://example.com"] {
                 Button("Reset to example.com") {
                     Haptics.impact(.light)
@@ -369,7 +460,7 @@ struct StrategyTesterView: View {
         } header: {
             Text("Test URLs")
         } footer: {
-            Text("Every request is probed sequentially through 127.0.0.1:\(model.httpPort). Scheme defaults to https:// if omitted.")
+            Text("Every request is probed sequentially through 127.0.0.1:\(model.httpPort). Scheme defaults to https:// if omitted. Region lists include 2 controls first; a full run may take several minutes if requests time out.")
         }
     }
 

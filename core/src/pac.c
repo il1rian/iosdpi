@@ -190,6 +190,23 @@ static void pac_close_conn(struct pac_conn *c) {
         if (c->core != NULL && c->core->loop != NULL) {
             (void)dpi_loop_del(c->core->loop, c->fd);
         }
+        /* Lingering drain: closing a socket with unread received data
+         * sends RST, which can make the client discard the PAC response
+         * just flushed (Safari fetches PAC on its own connection, often
+         * half-closed/pipelined). Half-close our side, then discard
+         * whatever is already queued so the close is a clean FIN. */
+        (void)shutdown(c->fd, SHUT_WR);
+        {
+            int i;
+
+            for (i = 0; i < 16; i++) {
+                uint8_t tmp[2048];
+                ssize_t n = recv(c->fd, tmp, sizeof(tmp), 0);
+                if (n <= 0) {
+                    break;
+                }
+            }
+        }
         dpi_close(c->fd);
         c->fd = -1;
     }
@@ -390,7 +407,13 @@ static void pac_on_io(dpi_loop_t *loop, int fd, uint32_t events, void *user) {
             continue;
         }
         if (n == 0) {
-            pac_close_conn(c);
+            /* Peer half-closed: a complete request already buffered must
+             * still be answered (the client can still receive). */
+            if (find_header_end(c->in.p, c->in.len) != SIZE_MAX) {
+                pac_handle_request(c);
+            } else {
+                pac_close_conn(c);
+            }
             return;
         }
         if (errno == EINTR) {

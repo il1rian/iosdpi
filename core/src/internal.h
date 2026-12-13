@@ -75,7 +75,7 @@ struct dpicore {
     pthread_t thread;
     atomic_int running;      /* 1 while the loop thread is alive        */
     atomic_int stop_requested;
-    int started_once;
+    atomic_int started_once; /* read lock-free on stop/destroy fast paths */
 };
 
 /* Locked statistics increment; safe from any thread. */

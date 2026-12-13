@@ -1180,6 +1180,8 @@ static void clamp_config(dpi_config_t *c) {
 
     if (c->initial_wait_ms == 0) {
         c->initial_wait_ms = 120;
+    } else if (c->initial_wait_ms < 10) {
+        c->initial_wait_ms = 10;
     } else if (c->initial_wait_ms > 5000) {
         c->initial_wait_ms = 5000;
     }
@@ -1231,7 +1233,7 @@ dpicore_t *dpicore_create(const dpi_config_t *cfg, dpi_log_fn log_fn,
     pthread_mutex_init(&core->update_lock, NULL);
     atomic_init(&core->running, 0);
     atomic_init(&core->stop_requested, 0);
-    core->started_once = 0;
+    atomic_init(&core->started_once, 0);
     atomic_init(&core->verbose, core->cfg.verbose ? 1 : 0);
     core->loop = NULL;
     core->dns = NULL;
@@ -1274,7 +1276,7 @@ static int dpicore_start_impl(dpicore_t *core) {
     if (atomic_load(&core->running)) {
         return 0;
     }
-    if (core->started_once) {
+    if (atomic_load(&core->started_once)) {
         return -EBUSY;
     }
 
@@ -1326,11 +1328,11 @@ static int dpicore_start_impl(dpicore_t *core) {
     core->stats.start_unix = (uint64_t)time(NULL);
 
     atomic_store(&core->running, 1);
-    core->started_once = 1;
+    atomic_store(&core->started_once, 1);
     rc = pthread_create(&core->thread, NULL, engine_thread_main, core);
     if (rc != 0) {
         atomic_store(&core->running, 0);
-        core->started_once = 0;
+        atomic_store(&core->started_once, 0);
         rc = -rc;
         goto fail;
     }
@@ -1342,7 +1344,7 @@ static int dpicore_start_impl(dpicore_t *core) {
 fail:
     core_teardown(core);
     atomic_store(&core->running, 0);
-    core->started_once = 0;
+    atomic_store(&core->started_once, 0);
     return rc != 0 ? rc : -EIO;
 }
 
@@ -1362,7 +1364,7 @@ static int dpicore_stop_impl(dpicore_t *core) {
     if (core == NULL) {
         return -EINVAL;
     }
-    if (!core->started_once) {
+    if (!atomic_load(&core->started_once)) {
         return 0;
     }
 
@@ -1378,7 +1380,7 @@ static int dpicore_stop_impl(dpicore_t *core) {
     (void)pthread_join(core->thread, NULL);
     core_teardown(core);
     atomic_store(&core->running, 0);
-    core->started_once = 0;
+    atomic_store(&core->started_once, 0);
     atomic_store(&core->stop_requested, 0);
     return 0;
 }
@@ -1389,7 +1391,8 @@ int dpicore_stop(dpicore_t *core) {
     if (core == NULL) {
         return -EINVAL;
     }
-    if (core->started_once && pthread_equal(pthread_self(), core->thread)) {
+    if (atomic_load(&core->started_once) &&
+        pthread_equal(pthread_self(), core->thread)) {
         /* Engine-thread stop is request-only and must not take the
          * lifecycle lock: another thread may hold it while joining us,
          * and blocking here would deadlock that join. */
@@ -1507,7 +1510,8 @@ void dpicore_destroy(dpicore_t *core) {
     if (core == NULL) {
         return;
     }
-    if (core->started_once && pthread_equal(pthread_self(), core->thread)) {
+    if (atomic_load(&core->started_once) &&
+        pthread_equal(pthread_self(), core->thread)) {
         /* Destroying from the engine thread would free the core under
          * the still-running loop: refuse (leak) instead of UAF. Stop
          * from another thread first, then destroy. */
@@ -1515,8 +1519,12 @@ void dpicore_destroy(dpicore_t *core) {
                 "dpicore_destroy called from engine thread; refusing");
         return;
     }
-    (void)dpicore_stop(core);
+    /* Hold the lifecycle lock across the internal stop so no start/stop
+     * transition can interleave with mutex teardown. Destroy must still
+     * not race other API calls on this core (documented in dpicore.h);
+     * a caller blocked on the destroyed lock would be a contract bug. */
     pthread_mutex_lock(&core->lifecycle_lock);
+    (void)dpicore_stop_impl(core);
     pthread_mutex_destroy(&core->callback_lock);
     pthread_mutex_destroy(&core->cfg_lock);
     pthread_mutex_destroy(&core->stats_lock);
@@ -1748,6 +1756,7 @@ struct tunnel {
 
 static void tunnel_close(struct tunnel *t);
 static void tunnel_fail(struct tunnel *t, const char *why);
+static void tunnel_http_rewrite_pending(struct tunnel *t);
 static void tunnel_try_decide(struct tunnel *t, int force);
 static void tunnel_staged_next(struct tunnel *t);
 static void tunnel_update_interest(struct tunnel *t);
@@ -2168,6 +2177,13 @@ static void tunnel_try_decide(struct tunnel *t, int force) {
     if (source_len == 0) {
         source_len = t->c2s.len;
     }
+    if (!have_tls && (t->flags & DPI_TUNNEL_PLAIN_HTTP) != 0) {
+        /* Apply the same authority/body gates to pipelined requests that
+         * arrived in the initial flight (listener prebuf) as relay applies
+         * to later flights, before anything is staged. Shrinkage is
+         * reflected in c2s.len; tunnel_decide clamps source_len. */
+        tunnel_http_rewrite_pending(t);
+    }
     tunnel_decide(t, have_tls ? &tls : NULL, source_len);
 }
 
@@ -2458,6 +2474,12 @@ static int tunnel_recv_client(struct tunnel *t, size_t limit) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 break;
             }
+            if (errno == ECONNRESET) {
+                /* Abrupt peer reset is EOF for relay purposes: buffered
+                 * bytes in the other direction still flush. */
+                t->c_eof = 1;
+                break;
+            }
             return -errno;
         }
     }
@@ -2492,6 +2514,11 @@ static int tunnel_recv_server(struct tunnel *t) {
             continue;
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            break;
+        }
+        if (errno == ECONNRESET) {
+            /* See tunnel_recv_client: reset is EOF, keep buffered bytes. */
+            t->s_eof = 1;
             break;
         }
         return -errno;
@@ -2837,7 +2864,13 @@ static int tunnel_header_has_body(const uint8_t *p, size_t from, size_t to) {
             colon++;
         }
         if (colon < le) {
-            nlen = colon - pos;
+            size_t name_end = colon;
+
+            while (name_end > pos &&
+                   (p[name_end - 1] == ' ' || p[name_end - 1] == '\t')) {
+                name_end--;
+            }
+            nlen = name_end - pos;
             if (nlen == 17 && tunnel_case_eq(p + pos, "transfer-encoding", 17)) {
                 return 1;
             }
@@ -2850,7 +2883,11 @@ static int tunnel_header_has_body(const uint8_t *p, size_t from, size_t to) {
                     v++;
                 }
                 while (v < le && p[v] >= '0' && p[v] <= '9') {
-                    val = val * 10 + (p[v] - '0');
+                    /* Saturate far above any real length; only the
+                     * zero/non-zero distinction matters here. */
+                    if (val <= 100000000L) {
+                        val = val * 10 + (p[v] - '0');
+                    }
                     any = 1;
                     v++;
                 }
@@ -2977,11 +3014,11 @@ static void tunnel_on_server_io(dpi_loop_t *loop, int fd, uint32_t events,
             }
             if (t->s_eof) {
                 /* Server-first protocols (banner/greeting then FIN) must
-                 * not lose buffered response bytes: force the initial
-                 * decision, then let relay flush s2c and half-close. */
-                if (t->c2s.len > 0) {
-                    tunnel_try_decide(t, 1);
-                } else if (t->s2c.len > 0) {
+                 * not lose buffered response bytes. Enter relay directly
+                 * (no staged send to a peer that has already gone away):
+                 * relay flushes s2c, sends any buffered c2s raw, then
+                 * half-closes the client once drained. */
+                if (t->c2s.len > 0 || t->s2c.len > 0) {
                     tunnel_decide(t, NULL, 0);
                 } else {
                     tunnel_close(t);

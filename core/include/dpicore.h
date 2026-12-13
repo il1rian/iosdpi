@@ -16,9 +16,13 @@
  *   dpicore_destroy(core);
  *
  * Threading contract:
- *   - create/destroy: any thread, not concurrently.
+ *   - create/destroy: any thread, but destroy must not race any other
+ *     API call on the same core (stop first, from a non-engine thread;
+ *     destroy from the engine thread is refused).
  *   - start/stop: any thread; stop is idempotent and joins the engine.
- *   - update_config/get_stats/flush_dns_cache: any thread, safe while running.
+ *     Concurrent stop calls are serialized (exactly one teardown).
+ *   - update_config/get_stats/flush_dns_cache: any thread, safe while
+ *     running; concurrent updates are serialized.
  *   - set_doh_callback: before start, while stopped, or live while running.
  *   - the log callback runs on the engine or DNS worker thread.
  */

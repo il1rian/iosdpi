@@ -192,9 +192,10 @@ Direct/bypass fallback rules, precisely:
   lifecycle diagram, then for each comma-separated `cfg.pac_bypass` entry
   (trim space/tab, strip one leading `.`, escape `\`/`"`, reject control
   bytes, entries <256 chars; invalid/over-long single entries are skipped
-  because they can never match a host, but an entry that does not fit the
-  response body fails the whole build with 500 rather than serving a
-  truncated rule list):
+  because they can never match a host, and when the expanded rules exceed
+  the body cap the remaining entries are dropped — but the response is
+  always a complete valid PAC ending in the PROXY return, never a partial
+  line or a 500 from overflow):
   `if (dnsDomainIs(host, ".<entry>") || host == "<entry>") return "DIRECT";`
   Finally `return "PROXY 127.0.0.1:<http_port>; DIRECT";` — loopback is
   hardcoded regardless of `bind_addr`. The listener also stops reading
@@ -277,7 +278,7 @@ complete). `T_WAIT_INITIAL` decision rules: non-`0x16` first byte decides
 immediately; `0x16` waits for the full first record
 (`dpi_tls_record_total_len`) then parses (parse failure → opaque decide);
 waiting is also capped by `initial_buf_max` (clamped ≤16384); the one-shot
-`initial_wait_ms` timer (default 120, clamp 1..5000, 0→120) forces a decide
+`initial_wait_ms` timer (default 120, clamp 10..5000, 0→120) forces a decide
 attempt but does **not** re-arm — if still undecidable at fire time, the
 next client read re-runs the decision. Zero buffered bytes at decide →
 straight to relay. Server EOF during wait closes the tunnel.
@@ -323,7 +324,7 @@ recv/send in relay/staged paths.
 Applied on create and on every update: strings force-NUL-terminated, empty
 `bind_addr`→`127.0.0.1`; unknown flag bits masked out; bad preset→CUSTOM;
 ttl 1..6; ttl_delay 0→2, >20→20; chunk_delay >10→10; tcp_split_count 0→3,
-2..`DPI_MAX_TCP_SPLIT` (8); tls_record_count 0→2, 2..4; initial_wait 0→120, >5000→5000;
+2..`DPI_MAX_TCP_SPLIT` (8); tls_record_count 0→2, 2..4; initial_wait 0→120, <10→10, >5000→5000;
 initial_buf_max 0→16384, >16384→16384; io_timeout 0→65535; dns_cache_ttl 0→300.
 Defaults (`dpi_config_default`): ports 8080/10808/8081, all listeners on,
 flags 0 / preset NONE, tcp 3, tls records 2, chunk delay 1 ms, ttl 1 @2 ms,
@@ -355,7 +356,8 @@ dns_server empty, cache 300 s, pac_bypass empty.
   kind alone does not count; `tcp_split_applied` counts finished staged
   plans with the TCP-split flag set and >1 segment; `ttl_disorder_applied`
   counts successful low-TTL socket sets (a failed restore is logged and
-  retried, a failed set is logged and skipped); `http_rewritten` counts
+  retried at later staging boundaries, a failed set is logged and skipped);
+  `http_rewritten` counts
   listener-level absolute-URI rewrites only.
 
 ## Swift / iOS Layer Internals

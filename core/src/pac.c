@@ -130,16 +130,25 @@ static size_t pac_build_body(const dpi_config_t *cfg, char *body, size_t cap) {
                 memcpy(entry, p, len);
                 entry[len] = '\0';
                 if (pac_escape_domain(entry, escaped, sizeof(escaped)) == 0) {
+                    size_t before = used;
+
+                    if (cap - used < 256) {
+                        /* Reserve room for the final PROXY return. */
+                        break;
+                    }
+
                     if (pac_append(body, cap, &used,
                                    "  if (dnsDomainIs(host, \".%s\") || host == "
                                    "\"%s\") return \"DIRECT\";\n",
                                    escaped, escaped) != 0) {
-                        /* Never serve a silently truncated rule list: signal
-                         * failure so the listener answers 500 instead of a
-                         * partial 200 PAC. (Invalid/over-long single entries
-                         * are skipped above: they can never match a host.) */
-                        body[0] = '\0';
-                        return 0;
+                        /* Entry does not fit: roll back the partial line
+                         * and stop, so the final PROXY return still fits
+                         * and the response stays a complete, valid PAC
+                         * with the rules that did fit. (Invalid/over-long
+                         * single entries are likewise skipped above.) */
+                        used = before;
+                        body[used] = '\0';
+                        break;
                     }
                 }
             }

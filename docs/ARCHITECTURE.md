@@ -15,7 +15,7 @@ out explicitly.
  dpicore_create(cfg, dpiLogTrampoline, self)   [config copied + clamped]
  dpicore_set_doh_callback (iff dns_server classifies as DoH)
         |
- dpicore_start: dpi_loop_init + dpi_dns_create (2 worker pthreads)
+ dpicore_start: dpi_loop_init + dpi_dns_create (8 worker pthreads)
         + dpi_http_proxy_start / dpi_socks5_start / dpi_pac_start (bind_addr, ports)
         + spawn engine pthread -> dpi_loop_run
         |
@@ -224,10 +224,10 @@ Direct/bypass fallback rules, precisely:
   `record_len` (the exact first-record boundary). The tunnel stages/desyncs
   only that complete record; bytes coalesced after it remain queued for raw
   relay and are not re-framed with the ClientHello.
-  Handshakes spanning multiple records (`hs_len` > fragment) return
-  `-EAGAIN`; the tunnel then falls back to opaque/raw treatment — fragmented
-  ClientHellos get **no** SNI-aware splitting. Malformed input likewise
-  degrades to opaque rather than failing the connection.
+  On `-EAGAIN` the tunnel can reassemble records when the first holds
+  the complete four-byte handshake header. Extra bytes inside the final
+  handshake record prevent reassembly. Separate trailing records remain
+  queued for relay.
 
 ### Desync pipeline (`desync.c`) — exact Stage A/B contract
 
@@ -370,10 +370,10 @@ dns_server empty, cache 300 s, pac_bypass empty.
 
 - `dpicore_create`: calloc + copy/clamp config + stats lock + atomics.
   `dpicore_start`: refuse if running (returns 0) or `started_once`
-  (`-EBUSY`); install `SIG_IGN` SIGPIPE once; loop init → DNS create →
+  (`-EBUSY`); loop init → DNS create →
   listeners in order HTTP, SOCKS, PAC (any failure tears everything down,
   nothing stays bound) → `stats.start_unix` → spawn engine thread.
-  `dpicore_stop`: first caller posts stop task; if called from the engine
+  `dpicore_stop`: first caller signals the loop directly; if called from the engine
   thread itself it only requests stop and returns (no self-join, no
   teardown); otherwise joins, tears down listeners→DNS→loop, clears
   `started_once`. `dpicore_destroy` = stop + free (NULL no-op).
@@ -563,7 +563,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
 
 ### UI structure
 
-- `ContentView`: failure banner (status contains "failed"/"error"), header
+- `ContentView`: failure banner (`hasStatusError && !isRunning`), header
   (status dot/text/uptime, version·preset·DNS summary), Ports (copyable PAC
   URL, HTTP, SOCKS5), Live stats (4 primary + expandable 9 secondary),
   Strategy (preset list w/ checkmark + Custom tuning sheet), DNS (picker +
@@ -599,16 +599,15 @@ callbacks: log (engine or DNS worker thread → lock + copy + hop to
 `@MainActor`); DoH (DNS worker thread → blocking `URLSession` semaphore wait,
 returns errno-style codes; timeout 5 s). Neither callback calls back into the
 engine — the DoH path's only engine-adjacent action is `receiveLog` on
-failure (`logLock` only). `dpicore_set_doh_callback` writes the core's hook
-fields without a lock in C; in the app this is safe because all callers go
-through `CoreBridge`'s `stateLock`, and DNS workers read their own snapshot
-under `dns->lock`.
+failure (`logLock` only). `dpicore_set_doh_callback` holds
+`callback_lock` while updating the hook and forwarding it to the resolver.
+Workers use a snapshot taken under the resolver lock.
 
 **Config update race shape.** While running, `dpicore_update_config` posts
 the new struct to the loop thread (`apply_cfg_update`) so tunnel code reading
 `core->cfg` on the loop thread never races the writer — except DNS fields,
-applied immediately under the DNS lock. `verbose` is read unsynchronized in
-`dpi_log_impl` from any logging thread (benign single-word flag).
+applied immediately under the DNS lock. The logging gate reads an atomic
+copy of `verbose` updated alongside the configuration.
 
 **Error handling.** C returns negative errno-style ints (`-EINVAL`,
 `-ENOMEM`, `-EADDRINUSE` from bind, `-EHOSTUNREACH`, `-EPROTO`, `-EAGAIN`
@@ -633,15 +632,13 @@ thread remains request-only (no join/teardown); the app never does this.
 
 Verified in source (not speculative):
 
-1. **`io_timeout_ms` documentation mismatch.** Header says default 120000;
-   `uint16_t` cannot hold it; actual default/clamp is 65535 ms. The idle
+1. **16-bit idle timeout.** The default and maximum are 65535 ms. The idle
    tunnel timeout therefore maxes at ~65.5 s. Listener handshake timers are
    one-shot from accept and never refreshed (slow clients die even while
    dripping bytes), unlike tunnel idle timers.
-2. **No multi-record ClientHello support.** Fragmented hellos (SNI in a
-   later record, or record >18432 B) parse as `-EAGAIN` → opaque fallback →
-   only Stage B segmentation on the raw buffer (with SNI-mid unavailable,
-   split falls back to midpoint).
+2. **Bounded ClientHello reassembly.** The initial buffer holds at most
+   16384 bytes. A handshake header split across records cannot be rebuilt
+   and may wait for the grace deadline before opaque forwarding.
 3. **Silent desync degradation is mostly invisible.** Pad/record-split
    precondition failures are still swallowed (now including the
    already-padded ClientHello case, which skips padding rather than
@@ -677,8 +674,8 @@ Verified in source (not speculative):
    truncated (TC-bit) answers — the parser ignores TC entirely. Stray
    wrong-ID datagrams are dropped with a 250 ms grace for the real answer,
    then the qtype fails fast. Failures are negatively cached for 10 s.
-8. **O(n) loop entry lookup.** `find_entry` linear-scans all fds per event;
-   no fd→entry map. Fine at loopback-proxy scale, a ceiling under load.
+8. **Sorted fd array.** Binary search gives O(log n) dispatch lookup.
+   Insertions and deletions may still move O(n) entries.
 9. **Swift-side persistence quirk.** Tuning/PAC/keep-alive choices do not
    persist across launches (only ports, DNS choice, and tester URLs do);
    the launch preset is always TLS + TCP Split.
@@ -686,11 +683,8 @@ Verified in source (not speculative):
     `clamp_config`, the Custom stepper, and `ShareableConfig` validation;
     plans exceed 8 segments only via the TTL fast-retransmit tail
     (storage cap `DPI_MAX_DESYNC_CHUNKS` = 12).
-11. **Threading-model sharp edges.** `dpicore_set_doh_callback` mutates core
-    hook fields unlocked (safe only via caller serialization);
-    `dpi_log_impl` reads `cfg.verbose` unlocked; `dpicore_stop` invoked on
-    the engine thread leaves teardown pending forever. All are unreachable
-    through the Swift bridge's current call discipline.
+11. **Shutdown from the engine thread** requests stop only. A host thread
+    must subsequently join and tear down the engine via stop or destroy.
 12. **No packet-level coverage on iOS.** There is no NetworkExtension/VPN
     target (the `project.yml` block is a comment requiring a paid developer
     account, App Groups, and tunnel sources that do not exist). Cellular

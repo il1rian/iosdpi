@@ -79,6 +79,9 @@ make -C core test     # full C test suite (release, -Werror)
 make -C core asan     # same suite under ASan+UBSan
 ```
 
+可选的 [Linux 页面加载测试](ARCHITECTURE.md#linux-page-benchmark) 使用 curl 和 Playwright Chromium
+访问土耳其列表中的全部 12 个网址，其中包含成人网站。
+
 iOS 应用本身需要 macOS 与 Xcode/XcodeGen，或使用 GitHub Actions。
 
 ## 在 iOS 上使用
@@ -153,8 +156,8 @@ iOS 应用本身需要 macOS 与 Xcode/XcodeGen，或使用 GitHub Actions。
   环回 HTTP 的 PAC。不转发 QUIC/UDP。
 - **iOS 后台限制。** 没有音频保活时，iOS 会在后台挂起应用，代理连接会停滞。
   保活是面向侧载的变通办法，不是 App Store 机制。
-- **单记录 ClientHello 解析。** 跨多个 TLS 记录分片的 ClientHello 会被当作不透明
-  数据处理（不做感知 SNI 的拆分）。
+- **ClientHello 重组限制。** 如果第一条 TLS 记录包含完整的握手消息头，代理可以合并多条记录。
+  对于过大或不完整的消息，代理可能直接转发，不按 SNI 拆分。
 - **端口/环回约束。** 应用中监听器绑定 `127.0.0.1`（端口 1024–65535，互不相同）；
   PAC 文件始终返回 `PROXY 127.0.0.1:<HTTP 端口>; DIRECT`。在自定义调优中设置的值
   （调优参数、PAC 绕过、保活）不会跨应用启动保留——仅端口、DNS 选择和测试器

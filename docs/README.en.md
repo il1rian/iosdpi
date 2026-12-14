@@ -87,6 +87,9 @@ make -C core test     # full C test suite (release, -Werror)
 make -C core asan     # same suite under ASan+UBSan
 ```
 
+The optional Linux [page benchmark](ARCHITECTURE.md#linux-page-benchmark) uses curl and Playwright
+Chromium to visit all 12 Turkey URLs, including adult sites.
+
 The iOS app itself requires macOS with Xcode/XcodeGen, or GitHub Actions.
 
 ## Usage on iOS
@@ -179,8 +182,9 @@ Factual scope of the current implementation:
 - **iOS background limits.** Without the audio keep-alive, iOS suspends the
   app in the background and proxied connections stall. The keep-alive is a
   sideload-oriented workaround, not an App Store mechanism.
-- **Single-record ClientHello parsing.** Hellos fragmented across multiple
-  TLS records are treated as opaque payloads (no SNI-aware splitting).
+- **Bounded ClientHello reassembly.** The proxy can combine multiple TLS
+  records when the first contains the handshake header. Oversized or
+  incomplete hellos may pass through without SNI-aware splitting.
 - **Port/loopback constraints.** Listeners bind `127.0.0.1` in the app
   (ports 1024–65535, distinct); the PAC file always returns
   `PROXY 127.0.0.1:<HTTP port>; DIRECT`. Settings made in Custom tuning

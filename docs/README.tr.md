@@ -87,6 +87,9 @@ make -C core test     # full C test suite (release, -Werror)
 make -C core asan     # same suite under ASan+UBSan
 ```
 
+Linux için isteğe bağlı [sayfa yükleme testi](ARCHITECTURE.md#linux-page-benchmark), curl ve Playwright
+Chromium ile yetişkin siteleri dahil Türkiye listesindeki 12 adresi açar.
+
 iOS uygulamasının kendisi, Xcode/XcodeGen'li macOS veya GitHub Actions gerektirir.
 
 ## iOS'ta Kullanım
@@ -183,8 +186,9 @@ Geçerli uygulamanın gerçek kapsamı:
 - **iOS arka plan sınırlamaları.** Sesli canlı tutma olmadan iOS, uygulamayı arka
   planda askıya alır ve proxy'li bağlantılar takılır. Canlı tutma, App Store
   mekanizması değil, yandan yüklemeye yönelik bir geçici çözümdür.
-- **Tek kayıtlı ClientHello ayrıştırma.** Birden çok TLS kaydına bölünmüş
-  ClientHello'lar opak yükler olarak ele alınır (SNI farkında bölme yok).
+- **ClientHello birleştirme sınırları.** İlk TLS kaydı el sıkışma başlığını
+  içeriyorsa vekil sunucu birden fazla kaydı birleştirebilir. Çok büyük
+  veya eksik iletiler SNI dikkate alınarak bölünmeden aktarılabilir.
 - **Port/loopback kısıtlamaları.** Dinleyiciler uygulamada `127.0.0.1`'e bağlanır
   (portlar 1024–65535, birbirinden farklı); PAC dosyası her zaman
   `PROXY 127.0.0.1:<HTTP port>; DIRECT` döndürür. Özel ayarda yapılan ayarlar

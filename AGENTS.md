@@ -66,7 +66,7 @@ tools/qa-all.sh                Gate: contracts, LF, mock compile, ASan, release,
 tools/validate-ios.py          Static iOS/project/workflow/bridge checks (130; PyYAML; never compiles Swift)
 tools/check-contracts.sh, check-lf.sh, check-syntax.sh, env-check.sh  Header/LF/syntax/toolchain checks
 tools/proxy_standalone.c       Manual Linux runner for the core (build it yourself; the binary is gitignored)
-tools/benchmark.py            Linux curl + Playwright A/B harness (Turkey list, instructions in docs/ARCHITECTURE.md)
+tools/benchmark.py            Linux curl + Playwright Turkey A/B harness; --pac browser timing, --check-pac offline routes
 tools/make-icon.py             Regenerates AppIcon-1024.png; tools/config-export-tests/main.swift = swiftc config tests
 ```
 

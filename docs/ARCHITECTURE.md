@@ -745,3 +745,19 @@ use system DNS. Custom has no fixed preset values.
   including teardown. The OS resolver cache and remote caches can stay warm.
   WSL2 NAT adds a hop that affects TTL tests. Linux poll, curl and Chromium
   cannot predict iOS kqueue, URLSession, Safari or background suspension.
+
+For Automatic proxy comparisons use a baseline core from `ea22006` and:
+```sh
+python3 tools/benchmark.py --check-pac
+python3 tools/benchmark.py --baseline "$base" --pac --presets 2 --rounds 4 --jobs 2 > ~/pac.jsonl
+python3 tools/benchmark.py --summary ~/pac.jsonl
+```
+The offline check runs the generated PAC in a blank browser page with
+local and public names, LAN addresses and similar-looking DNS names.
+The PAC benchmark runs that check first, then launches a fresh browser
+per navigation with the engine's PAC URL. It counts missing tunnels to
+the original hostname as failures. `to_proxy` measures navigation start
+to the first matching proxy DNS handoff, including browser scheduling.
+`fcp` is first contentful paint from the document performance timeline
+when available within 1.5 s after load. Paint can follow load. Neither
+metric isolates the cost of DNS or emulates Safari's resolver.

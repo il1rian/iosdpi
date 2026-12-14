@@ -24,7 +24,8 @@ int main(int argc, char **argv) {
     cfg.socks_port = 10808;
     cfg.verbose = true;
 
-    int benchmark = argc > 1 && strcmp(argv[1], "--benchmark") == 0;
+    int pac = argc > 1 && strcmp(argv[1], "--benchmark-pac") == 0;
+    int benchmark = pac || (argc > 1 && strcmp(argv[1], "--benchmark") == 0);
     if (benchmark) {
         if ((argc != 3 && argc != 4) ||
             strlen(argv[2]) != 1 || argv[2][0] < '0' || argv[2][0] > '4' ||
@@ -38,6 +39,8 @@ int main(int argc, char **argv) {
             dpi_config_set_dns_server(&cfg, argv[3]);
         }
         cfg.http_port = 0;
+        cfg.enable_pac = pac;
+        cfg.pac_port = 0;
         cfg.enable_socks = false;
         cfg.verbose = false;
     }
@@ -73,7 +76,7 @@ int main(int argc, char **argv) {
     signal(SIGTERM, handle_sig);
 
     if (benchmark) {
-        printf("%u\n", (unsigned)dpicore_http_port(core));
+        printf("%u\n", (unsigned)(pac ? dpicore_pac_port(core) : dpicore_http_port(core)));
     }
     while (keep_running) {
         sleep(1);

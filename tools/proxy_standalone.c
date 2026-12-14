@@ -5,7 +5,7 @@
 #include <signal.h>
 #include <string.h>
 
-static volatile int keep_running = 1;
+static volatile sig_atomic_t keep_running = 1;
 
 void handle_sig(int sig) {
     (void)sig;
@@ -24,8 +24,26 @@ int main(int argc, char **argv) {
     cfg.socks_port = 10808;
     cfg.verbose = true;
 
+    int benchmark = argc > 1 && strcmp(argv[1], "--benchmark") == 0;
+    if (benchmark) {
+        if ((argc != 3 && argc != 4) ||
+            strlen(argv[2]) != 1 || argv[2][0] < '0' || argv[2][0] > '4' ||
+            dpi_config_apply_preset(&cfg, (dpi_preset_t)(argv[2][0] - '0')) != 0) {
+            return 2;
+        }
+        if (argc == 4) {
+            if (dpi_dns_classify_server(argv[3]) != DPI_DNS_UDP) {
+                return 2;
+            }
+            dpi_config_set_dns_server(&cfg, argv[3]);
+        }
+        cfg.http_port = 0;
+        cfg.enable_socks = false;
+        cfg.verbose = false;
+    }
+
     // Parse strategy flags from command line
-    for (int i = 1; i < argc; i++) {
+    for (int i = 1; !benchmark && i < argc; i++) {
         if (strcmp(argv[i], "tls_rec_split") == 0) {
             cfg.flags |= DPI_STRAT_TLS_REC_SPLIT;
         } else if (strcmp(argv[i], "tcp_split") == 0) {
@@ -54,6 +72,9 @@ int main(int argc, char **argv) {
     signal(SIGINT, handle_sig);
     signal(SIGTERM, handle_sig);
 
+    if (benchmark) {
+        printf("%u\n", (unsigned)dpicore_http_port(core));
+    }
     while (keep_running) {
         sleep(1);
     }

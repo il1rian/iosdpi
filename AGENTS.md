@@ -63,9 +63,10 @@ ios/App/LiquidGlassStyle.swift Haptics, onChangeCompat, CopyableValueRow, Floati
 docs/README.*.md               README translations mirroring root README.md (en/ru/zh-Hans/tr); keep in sync; docs/iosdpi_banner.svg = README banner
 .github/workflows/ios-build.yml macos-15 ASan + swiftc config tests; xcode-27 xcodegen unsigned IPA (30d artifact)
 tools/qa-all.sh                Gate: contracts, LF, mock compile, ASan, release, validate-ios.py
-tools/validate-ios.py          Static iOS/project/workflow/bridge checks (92; PyYAML; never compiles Swift)
+tools/validate-ios.py          Static iOS/project/workflow/bridge checks (130; PyYAML; never compiles Swift)
 tools/check-contracts.sh, check-lf.sh, check-syntax.sh, env-check.sh  Header/LF/syntax/toolchain checks
 tools/proxy_standalone.c       Manual Linux runner for the core (build it yourself; the binary is gitignored)
+tools/benchmark.py            Linux curl + Playwright A/B harness (Turkey list, instructions in docs/ARCHITECTURE.md)
 tools/make-icon.py             Regenerates AppIcon-1024.png; tools/config-export-tests/main.swift = swiftc config tests
 ```
 

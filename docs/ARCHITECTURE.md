@@ -289,6 +289,13 @@ Stage B (segmentation of the Stage A buffer; `DPI_MAX_DESYNC_CHUNKS=12` cap):
 
 ### Tunnel (`engine.c`)
 
+Verbose logs report `opening` once at the first upstream reply or closure
+without a reply. Monotonic intervals cover resolver queue plus DNS, TCP
+racing, and time after connect (including client wait and staging). A
+phase that never starts contributes zero. Total starts at the resolver
+handoff, excluding PAC evaluation. For HTTPS the reply typically starts
+with TLS handshake bytes. This cannot measure encrypted HTTP TTFB or paint.
+
 States: `T_RESOLVE → T_CONNECT → T_WAIT_INITIAL → T_STAGED → T_RELAY`
 (`T_DRAIN` declared; relay handles both directions until both half-closes
 complete). `T_CONNECT` races the resolve candidate list: a new attempt

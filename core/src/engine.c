@@ -1764,6 +1764,10 @@ struct tunnel {
     int active;
     int delay_satisfied;   /* current segment's delay has been waited for */
     size_t staged_source_len;
+    /* Optional monotonic timing from proxy handoff, never TLS contents. */
+    uint64_t trace_start_ms;
+    uint64_t trace_resolved_ms;
+    uint64_t trace_connected_ms;
     uint64_t initial_deadline_ms; /* absolute WAIT_INITIAL deadline */
     uint64_t initial_first_ms;    /* first client bytes seen (WAIT_INITIAL) */
 
@@ -1846,9 +1850,30 @@ static void tunnel_idle_cb(void *user) {
     tunnel_close(t);
 }
 
+/* First downstream bytes are usually TLS handshake data, not HTTP TTFB.
+ * Also report incomplete connections so failed attempts aren't invisible. */
+static void tunnel_trace_opening(struct tunnel *t, const char *event) {
+    if (!t->trace_start_ms) {
+        return;
+    }
+    uint64_t now = dpi_now_ms();
+    uint64_t resolved = t->trace_resolved_ms ? t->trace_resolved_ms : now;
+    uint64_t connected = t->trace_connected_ms ? t->trace_connected_ms : now;
+    DPI_LOG(t->core, DPI_LOG_DEBUG,
+            "opening %s:%u %s dns=%llums tcp=%llums after_connect=%llums total=%llums",
+            t->host, (unsigned)t->port, event,
+            (unsigned long long)(resolved - t->trace_start_ms),
+            (unsigned long long)(connected - resolved),
+            (unsigned long long)(now - connected),
+            (unsigned long long)(now - t->trace_start_ms));
+}
+
 static void tunnel_close(struct tunnel *t) {
     if (t == NULL || t->state == T_DONE) {
         return;
+    }
+    if (t->bytes_down == 0) {
+        tunnel_trace_opening(t, "closed_without_reply");
     }
     t->state = T_DONE;
     dpi_core_untrack_active(t->core, &t->registry);
@@ -2032,6 +2057,9 @@ static void tunnel_on_resolved(void *user, int err,
         return;
     }
 
+    if (t->trace_start_ms) {
+        t->trace_resolved_ms = dpi_now_ms();
+    }
     t->addrs = *addrs;
     if (t->addrs.count > DPI_MAX_RESOLVED_ADDRS) {
         t->addrs.count = DPI_MAX_RESOLVED_ADDRS;
@@ -2172,6 +2200,9 @@ static void tunnel_connect_won(struct tunnel *t, int fd) {
     }
     t->pending_attempts = 0;
     t->sfd = fd;
+    if (t->trace_start_ms) {
+        t->trace_connected_ms = dpi_now_ms();
+    }
 
     t->state = T_WAIT_INITIAL;
     if (dpi_loop_add(t->loop, t->sfd, DPI_EV_READ, tunnel_on_server_io, t) != 0) {
@@ -2836,6 +2867,9 @@ int dpi_tunnel_start(struct dpicore *core, int client_fd, const char *host,
     t->active = 1;
     dpi_core_track_active(core, &t->registry, t, tunnel_force_close);
 
+    if (atomic_load(&core->verbose)) {
+        t->trace_start_ms = dpi_now_ms();
+    }
     rc = dpi_dns_resolve(core->dns, t->host, port, tunnel_on_resolved, t);
     if (rc != 0) {
         DPI_STAT_INC(core, connections_failed);
@@ -2923,6 +2957,9 @@ static int tunnel_recv_server(struct tunnel *t) {
         if (n > 0) {
             if (dpi_buf_append(&t->s2c, tmp, (size_t)n) != 0) {
                 return -ENOMEM;
+            }
+            if (t->bytes_down == 0) {
+                tunnel_trace_opening(t, "first_reply");
             }
             t->bytes_down += (uint64_t)n;
             tunnel_touch(t);

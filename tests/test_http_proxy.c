@@ -1548,6 +1548,15 @@ static void test_safari_patterns(void) {
     }
 }
 
+static void count_opening_logs(dpi_log_level_t level, const char *msg, void *user) {
+    atomic_int *count = user;
+    if (level == DPI_LOG_DEBUG && strstr(msg, "opening 127.0.0.1:") &&
+        strstr(msg, "first_reply dns=") && strstr(msg, " tcp=") &&
+        strstr(msg, " after_connect=") && strstr(msg, " total=")) {
+        atomic_fetch_add(count, 1);
+    }
+}
+
 /* Traffic must keep the tunnel alive past the original idle deadline.
  * Once both peers go quiet the same timer must still close it. */
 static void test_relay_idle_refresh(void) {
@@ -1568,7 +1577,9 @@ static void test_relay_idle_refresh(void) {
     cfg.enable_pac = cfg.enable_socks = false;
     cfg.http_port = 0;
     cfg.io_timeout_ms = 600;
-    core = dpicore_create(&cfg, NULL, NULL);
+    cfg.verbose = true;
+    atomic_int openings = 0;
+    core = dpicore_create(&cfg, count_opening_logs, &openings);
     T_CHECK(core != NULL);
     if (core == NULL) {
         close(listener);
@@ -1610,6 +1621,7 @@ static void test_relay_idle_refresh(void) {
     T_CHECK_EQ(recv(client, buf, 1, 0), 0);
     T_CHECK_EQ(dpicore_get_stats(core, &stats), 0);
     T_CHECK_EQ(stats.timeouts, 1);
+    T_CHECK_EQ(atomic_load(&openings), 1);
 done:
     if (client >= 0) close(client);
     if (server >= 0) close(server);

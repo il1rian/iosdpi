@@ -179,6 +179,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   the TTL fast-retransmit tail (storage cap `DPI_MAX_DESYNC_CHUNKS` = 12).
 - **Origin-form rejected**: parser accepts origin-form via `Host:`, listener
   400s it. Only CONNECT + absolute-URI tunnel. `https://` absolute-URI → 400.
+- **Verbose timing**: a tunnel logs one opening summary on first server
+  bytes or close without a reply. This excludes browser PAC time and does
+  not measure HTTP TTFB inside TLS.
 - **Stats approximate**: `tls_rec_split_applied` = staged buffer actually
   contains >1 TLS record, `desync_applied` = Stage A transform or >1 segment
   (sniffed kind alone does not count), bytes flushed to core stats at close.

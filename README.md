@@ -146,7 +146,7 @@ Optional app features, in the order they appear on the main screen:
   Without it, iOS may suspend the app in the background and connections will
   stall until you return.
 - **Live stats / Live log**: connection/byte/desync counters and the engine
-  log (verbose mode adds TRACE/DEBUG). The toolbar share button copies a
+  log (verbose mode adds TRACE/DEBUG, including opening timings through the first server bytes). The toolbar share button copies a
   diagnostics bundle (status, stats, last 50 log lines).
 
 ## Architecture summary

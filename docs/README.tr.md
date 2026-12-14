@@ -148,7 +148,7 @@ Ana ekranda göründükleri sırada isteğe bağlı uygulama özellikleri:
   kapatılabilir. Olmadan, iOS uygulamayı arka planda askıya alabilir ve bağlantılar
   siz dönene kadar takılı kalır.
 - **Canlı istatistikler / Canlı günlük**: bağlantı/bayt/eşzamanlılık dışı bırakma
-  sayaçları ve motor günlüğü (ayrıntılı mod TRACE/DEBUG ekler). Araç çubuğundaki
+  sayaçları ve motor günlüğü (ayrıntılı mod TRACE/DEBUG ekler, sunucudan ilk baytların geliş süresi dahil). Araç çubuğundaki
   paylaş düğmesi bir tanılama paketi kopyalar (durum, istatistikler, son 50 günlük
   satırı).
 

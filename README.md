@@ -107,7 +107,8 @@ The iOS app itself requires macOS with Xcode/XcodeGen, or GitHub Actions.
    - The same PAC URL must be re-entered for each Wi-Fi network you use.
 3. **Verify.** Open `https://example.com` in Safari. If it loads, traffic is
    flowing. Then use the in-app **Strategy Tester** (bottom bar **Test**) to
-   compare presets against your URLs.
+   compare presets against your URLs — it can load preset Turkey / Russia /
+   China URL lists (2 control sites + 10 widely blocked sites each).
 4. **Stop / undo.** Tap **Stop** in the app, and/or set Configure Proxy back
    to **Off** in Settings. Repeat step 2 per network.
 

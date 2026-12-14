@@ -332,7 +332,6 @@ for required_symbol in (
     "dpi_config_set_bind_addr",
     "dpi_config_set_dns_server",
     "dpi_config_set_pac_bypass",
-    "dpi_preset_name",
 ):
     require(required_symbol in used_symbols, f"Swift calls {required_symbol}")
 
@@ -362,6 +361,116 @@ if crlf_files:
         fail(f"CR byte found (must be LF-only): {path.relative_to(ROOT)}")
 else:
     ok(f"all {text_files} files under ios/ and .github/ are LF-only")
+
+# ---------------------------------------------------------------------------
+# 7. Load-bearing Swift invariants (static, no Xcode needed)
+# ---------------------------------------------------------------------------
+print("\n[7] Swift/C contract invariants")
+
+
+def swift_text(name: str) -> str:
+    path = IOS / "App" / name
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def segment_after(text: str, marker: str, span: int = 700) -> str:
+    idx = text.find(marker)
+    return text[idx:idx + span] if idx >= 0 else ""
+
+
+dns_swift = swift_text("DNSSettings.swift")
+require("connectionProxyDictionary = [:]" in dns_swift,
+        "DoH anti-loop: URLSession must bypass the system proxy")
+
+for swift_file in swift_files:
+    require("import NetworkExtension" not in swift_file.read_text(encoding="utf-8"),
+            f"no NetworkExtension import in {swift_file.name}")
+
+appmodel = swift_text("AppModel.swift")
+contentview = swift_text("ContentView.swift")
+keepalive = swift_text("BackgroundKeepAlive.swift")
+customtuning = swift_text("CustomTuningView.swift")
+
+require("cancelTesterForStateChange()" in segment_after(appmodel, "func applyLiveDNSUpdate"),
+        "DNS live update cancels an in-flight strategy tester run")
+require("isActive = false" in segment_after(keepalive, "case .began:", 600),
+        "keep-alive reports inactive when interrupted")
+require("isActive = false" in segment_after(keepalive, "guard options.contains(.shouldResume)", 200),
+        "keep-alive reports inactive when interruption has no shouldResume")
+require("var hasStatusError" in appmodel and "model.hasStatusError" in contentview,
+        "failure banner/dot driven by hasStatusError flag")
+require('localizedCaseInsensitiveContains("failed")' not in contentview,
+        "status UI must not match English substrings in localized text")
+require(appmodel.count("pushConfigIfDiverged(from: config)") >= 2,
+        "start and restart both push config edits made during the transition")
+require("testerTaskActive = true" in appmodel
+        and appmodel.count("testerTaskActive = false") >= 2
+        and "testerTaskActive = false" not in segment_after(appmodel, "func cancelTesterForStateChange", 400),
+        "cancelled tester task cannot be overlapped by a new run")
+require("pacValidationError" in customtuning,
+        "Custom tuning validates PAC bypass length/characters before Save")
+
+# Locked raw-value parity: Swift Preset/StrategyFlag vs C enums.
+types_header = (CORE_INCLUDE / "dpicore_types.h").read_text(encoding="utf-8")
+
+
+def section_between(text: str, start_marker: str, end_marker: str) -> str:
+    start = text.find(start_marker)
+    end = text.find(end_marker, start + 1) if start >= 0 else -1
+    if start < 0 or end < 0:
+        fail(f"validator markers present ({start_marker!r} .. {end_marker!r})")
+        return ""
+    return text[start:end]
+
+
+preset_section = section_between(types_header, "typedef enum dpi_preset", "} dpi_preset_t;")
+c_preset_count = len(re.findall(r"DPI_PRESET_[A-Z_]+", preset_section)) - 1  # minus _COUNT
+swift_preset_section = section_between(appmodel, "enum Preset", "var id")
+swift_preset_vals = [int(v) for v in re.findall(r"case \w+ = (\d+)", swift_preset_section)]
+require(swift_preset_vals == list(range(c_preset_count)),
+        f"Swift Preset raw values mirror dpi_preset_t (0..{c_preset_count - 1})")
+
+strat_section = section_between(types_header, "typedef enum dpi_strategy", "} dpi_strategy_t;")
+c_strat_bits = [int(v) for v in re.findall(r"1u << (\d+)", strat_section)]
+swift_strat_bits = [int(v) for v in re.findall(r"static let \w+: UInt32 = 1 << (\d+)", appmodel)]
+require(swift_strat_bits == c_strat_bits,
+        "Swift StrategyFlag bits mirror DPI_STRAT_* exactly")
+
+# Preset display names: derive from dpi_preset_name() in engine.c, then
+# require the Swift literals and the catalog (all locales) to match them.
+engine_text = (ROOT / "core" / "src" / "engine.c").read_text(encoding="utf-8")
+name_section = section_between(engine_text, "dpi_preset_name(dpi_preset_t", "dpi_version_string")
+c_preset_names = re.findall(r'return "([^"]+)";', name_section)
+swift_name_section = section_between(appmodel, "var displayName", "/// Isolated log store")
+swift_preset_names = re.findall(r'String\(localized: "([^"]+)"\)', swift_name_section)
+require(bool(c_preset_names) and swift_preset_names == c_preset_names,
+        "Swift preset name literals match dpi_preset_name() in engine.c")
+
+catalog_path = IOS / "App" / "Localizable.xcstrings"
+try:
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    strings = catalog.get("strings", {})
+except Exception as exc:  # noqa: BLE001 - validator should report, not crash
+    strings = {}
+    fail(f"Localizable.xcstrings is valid JSON ({exc})")
+
+for catalog_key in [*c_preset_names, "TLS record split", "TCP split",
+                    "TTL disorder", "On", "Off", "Custom (invalid)"]:
+    entry = strings.get(catalog_key, {})
+    locs = entry.get("localizations", {})
+    ok_preset = all(
+        locs.get(locale, {}).get("stringUnit", {}).get("value")
+        for locale in ("en", "ru", "zh-Hans", "tr")
+    )
+    require(bool(ok_preset), f"catalog has '{catalog_key}' in en/ru/zh-Hans/tr")
+
+# Workflow guards: PR trigger present, swiftc config tests run, no soft-fail.
+workflow_text = (ROOT / ".github" / "workflows" / "ios-build.yml").read_text(encoding="utf-8")
+require("pull_request" in workflow_text, "workflow runs on pull_request")
+require("swiftc" in workflow_text and "ConfigExport" in workflow_text,
+        "workflow runs the swiftc ConfigExport tests")
+require("continue-on-error" not in workflow_text,
+        "workflow steps must not soft-fail")
 
 # ---------------------------------------------------------------------------
 # Summary

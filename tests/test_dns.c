@@ -247,18 +247,20 @@ typedef struct resolve_ctx {
     int err;
     struct sockaddr_storage addr;
     socklen_t addrlen;
+    size_t addr_count;
 } resolve_ctx_t;
 
-static void resolve_cb(void *user, int err, const struct sockaddr_storage *addr,
-                       socklen_t addrlen) {
+static void resolve_cb(void *user, int err, const dpi_addr_list_t *list) {
     resolve_ctx_t *ctx = (resolve_ctx_t *)user;
 
     pthread_mutex_lock(&ctx->mu);
     ctx->done = 1;
     ctx->err = err;
-    if (err == 0 && addr) {
-        memcpy(&ctx->addr, addr, sizeof(*addr));
-        ctx->addrlen = addrlen;
+    ctx->addr_count = 0;
+    if (err == 0 && list && list->count > 0) {
+        memcpy(&ctx->addr, &list->addrs[0], sizeof(ctx->addr));
+        ctx->addrlen = list->lens[0];
+        ctx->addr_count = list->count;
     }
     pthread_cond_signal(&ctx->cv);
     pthread_mutex_unlock(&ctx->mu);
@@ -409,6 +411,119 @@ static void test_resolver(void) {
         pthread_mutex_destroy(&core.stats_lock);
     }
     dpi_dns_destroy(NULL);
+}
+
+/* Gated DoH fake: blocks until released, proving coalescing. */
+struct gated_doh {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int open;
+    int entered;
+    int calls;
+};
+
+static int doh_gated(const char *hostname, char *ip_out, size_t ip_out_len,
+                     void *user) {
+    struct gated_doh *g = (struct gated_doh *)user;
+
+    (void)hostname;
+    pthread_mutex_lock(&g->mu);
+    g->calls++;
+    g->entered++;
+    pthread_cond_broadcast(&g->cv);
+    while (!g->open) {
+        pthread_cond_wait(&g->cv, &g->mu);
+    }
+    pthread_mutex_unlock(&g->mu);
+    if (ip_out_len < 10) {
+        return -1;
+    }
+    memcpy(ip_out, "127.0.0.1", 10);
+    return 0;
+}
+
+/* Two concurrent lookups for the same host (the Safari burst shape) must
+ * share one in-flight network lookup, each with its own port applied. */
+static void test_resolver_coalesce(void) {
+    struct dpicore core;
+    dpi_loop_t *loop = NULL;
+    dpi_dns_t *dns = NULL;
+    pthread_t th;
+    struct gated_doh g;
+    resolve_ctx_t ctx1;
+    resolve_ctx_t ctx2;
+    uint64_t deadline;
+    int entered = 0;
+
+    memset(&g, 0, sizeof(g));
+    pthread_mutex_init(&g.mu, NULL);
+    pthread_cond_init(&g.cv, NULL);
+
+    memset(&core, 0, sizeof(core));
+    pthread_mutex_init(&core.stats_lock, NULL);
+    T_CHECK_EQ(dpi_loop_init(&loop), 0);
+    if (!loop) {
+        pthread_mutex_destroy(&core.stats_lock);
+        pthread_mutex_destroy(&g.mu);
+        pthread_cond_destroy(&g.cv);
+        return;
+    }
+    core.loop = loop;
+    T_CHECK_EQ(pthread_create(&th, NULL, loop_thread, loop), 0);
+    T_CHECK_EQ(dpi_dns_create(&core, NULL, 300, &dns), 0);
+    T_CHECK(dns != NULL);
+    if (dns) {
+        dpi_dns_set_doh(dns, doh_gated, &g);
+        ctx_init(&ctx1);
+        ctx_init(&ctx2);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "coal.example", 443, resolve_cb,
+                                   &ctx1),
+                   0);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "coal.example", 8443, resolve_cb,
+                                   &ctx2),
+                   0);
+        deadline = dpi_now_ms() + 5000;
+        while (dpi_now_ms() < deadline) {
+            pthread_mutex_lock(&g.mu);
+            entered = g.entered;
+            pthread_mutex_unlock(&g.mu);
+            if (entered >= 1) {
+                break;
+            }
+            {
+                struct timespec ts = {0, 5 * 1000 * 1000};
+                nanosleep(&ts, NULL);
+            }
+        }
+        T_CHECK_EQ(entered, 1);
+        /* Release the gate on every path so destroy cannot hang. */
+        pthread_mutex_lock(&g.mu);
+        g.open = 1;
+        pthread_cond_broadcast(&g.cv);
+        pthread_mutex_unlock(&g.mu);
+        T_CHECK_EQ(ctx_wait(&ctx1, 5), 0);
+        T_CHECK_EQ(ctx_wait(&ctx2, 5), 0);
+        T_CHECK_EQ(ctx1.err, 0);
+        T_CHECK_EQ(ctx2.err, 0);
+        T_CHECK_EQ(ctx1.addr_count, 1);
+        T_CHECK_EQ(ctx2.addr_count, 1);
+        T_CHECK_EQ(((struct sockaddr_in *)(void *)&ctx1.addr)->sin_port,
+                   htons(443));
+        T_CHECK_EQ(((struct sockaddr_in *)(void *)&ctx2.addr)->sin_port,
+                   htons(8443));
+        pthread_mutex_lock(&g.mu);
+        T_CHECK_EQ(g.calls, 1);
+        pthread_mutex_unlock(&g.mu);
+        ctx_destroy(&ctx1);
+        ctx_destroy(&ctx2);
+        dpi_dns_destroy(dns);
+    }
+    dpi_loop_stop(loop);
+    pthread_join(th, NULL);
+    dpi_loop_free(loop);
+    pthread_mutex_destroy(&core.stats_lock);
+    pthread_mutex_destroy(&g.mu);
+    pthread_cond_destroy(&g.cv);
 }
 
 static void test_classify(void) {
@@ -622,6 +737,27 @@ static void *mock_udp_dns_thread(void *arg) {
             rlen += 16;
         } else if (strcmp(qname, "fail.example") == 0) {
             wr16(resp + 2, 0x8183); /* NXDOMAIN */
+        } else if (strcmp(qname, "multi.example") == 0 && qtype == 1) {
+            static const uint8_t a1[4] = {203, 0, 113, 42};
+            static const uint8_t a2[4] = {203, 0, 113, 43};
+            const uint8_t *addrs[2] = {a1, a2};
+            int k;
+
+            wr16(resp + 6, 2);
+            for (k = 0; k < 2; k++) {
+                resp[rlen++] = 0xC0;
+                resp[rlen++] = 0x0C;
+                wr16(resp + rlen, 1);
+                rlen += 2;
+                wr16(resp + rlen, 1);
+                rlen += 2;
+                wr32(resp + rlen, 120);
+                rlen += 4;
+                wr16(resp + rlen, 4);
+                rlen += 2;
+                memcpy(resp + rlen, addrs[k], 4);
+                rlen += 4;
+            }
         } else {
             static const uint8_t a[4] = {203, 0, 113, 42};
             wr16(resp + 6, 1);
@@ -637,6 +773,18 @@ static void *mock_udp_dns_thread(void *arg) {
             rlen += 2;
             memcpy(resp + rlen, a, 4);
             rlen += 4;
+        }
+        if (strcmp(qname, "wrongid.example") == 0 && qtype == 1) {
+            /* Stray wrong-ID datagram first, then the real answer. */
+            uint8_t save0 = resp[0];
+            uint8_t save1 = resp[1];
+
+            resp[0] ^= 0xFF;
+            resp[1] ^= 0xFF;
+            (void)sendto(m->fd, resp, rlen, 0, (const struct sockaddr *)&peer,
+                         peerlen);
+            resp[0] = save0;
+            resp[1] = save1;
         }
         (void)sendto(m->fd, resp, rlen, 0, (const struct sockaddr *)&peer,
                      peerlen);
@@ -787,6 +935,31 @@ static void test_udp_doh_and_cache_flush(void) {
                    0x42);
         ctx_destroy(&ctx);
 
+        /* 3b. A wrong-ID datagram ahead of the real answer is dropped and
+         * the exchange still succeeds within the same query. */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "wrongid.example", 443, resolve_cb,
+                                   &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_MEM_EQ(&((struct sockaddr_in *)(void *)&ctx.addr)->sin_addr,
+                       "\xcb\x00\x71\x2a", 4); /* 203.0.113.42 */
+        ctx_destroy(&ctx);
+
+        /* 3c. Multiple A records are returned as a candidate list (the
+         * tunnel falls back across entries instead of pinning addrs[0]). */
+        ctx_init(&ctx);
+        T_CHECK_EQ(dpi_dns_resolve(dns, "multi.example", 443, resolve_cb,
+                                   &ctx),
+                   0);
+        T_CHECK_EQ(ctx_wait(&ctx, 5), 0);
+        T_CHECK_EQ(ctx.err, 0);
+        T_CHECK_EQ(ctx.addr_count, 2);
+        T_CHECK_MEM_EQ(&((struct sockaddr_in *)(void *)&ctx.addr)->sin_addr,
+                       "\xcb\x00\x71\x2a", 4); /* first: 203.0.113.42 */
+        ctx_destroy(&ctx);
+
         /* 4. Custom UDP DNS NXDOMAIN fails closed (does not leak to system). */
         ctx_init(&ctx);
         T_CHECK_EQ(dpi_dns_resolve(dns, "fail.example", 443, resolve_cb, &ctx),
@@ -901,6 +1074,7 @@ int test_dns_suite(void) {
     test_classify();
     test_wire_helpers();
     test_resolver();
+    test_resolver_coalesce();
     test_udp_doh_and_cache_flush();
     test_engine_dns_update();
     return g_failures - before;

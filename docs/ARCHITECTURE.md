@@ -47,16 +47,20 @@ out explicitly.
                         v
    T_RESOLVE: dpi_dns_resolve (async, callback via dpi_loop_post, loop thread)
         |   literal IP fast path / cache hit -> posted immediately
-        |   miss -> 2 DNS workers: UDP RFC1035 | host DoH hook | getaddrinfo
+        |   miss -> coalesced job on 8 DNS workers: UDP RFC1035 | host DoH | getaddrinfo
+        |   result is a candidate list (<=4 addrs, resolver order)
         v
-   T_CONNECT: socket(AF_INET/6), NONBLOCK+NODELAY+TCP_MAXSEG(1200)+..., connect()
-        EINPROGRESS -> wait DPI_EV_WRITE; SO_ERROR check
+   T_CONNECT: racing connect() attempts to candidates (250 ms stagger,
+        10 s overall deadline; immediate loser failure launches next)
+        EINPROGRESS -> wait DPI_EV_WRITE per attempt; SO_ERROR check; winner wins
         v
    T_WAIT_INITIAL: both fds READ; client bytes buffered in c2s (<=initial_buf_max,
-        default 16384); server bytes buffered but NOT forwarded yet;
-        idle timer armed; initial timer armed (initial_wait_ms, default 120)
+        default 16384; pipelined flight drained at connect-ready); server
+        bytes buffered but NOT forwarded yet; idle timer armed;
+        initial timer armed (initial_wait_ms, default 120)
         decide when: first byte != 0x16 | full TLS record buffered+parsed |
-                     buffer cap reached | initial timer fires
+                     multi-record handshake completed+defragmented |
+                     invalid record header | buffer cap | grace deadline
         v
    tunnel_decide -> dpi_desync_build_plan(cfg, c2s)   [Stage A + Stage B, see below]
         on plan failure (non-ENOMEM transforms degrade silently; ENOMEM or
@@ -83,9 +87,11 @@ Direct/bypass fallback rules, precisely:
   hosts get `PROXY 127.0.0.1:<http_port>; DIRECT` — if the proxy is
   unreachable, iOS falls back to a direct connection (which DPI may block,
   but the app itself does not retry with a different strategy).
-- **Engine level**: there is no automatic retry with another preset and no
-  second upstream attempt. A failed resolve/connect/desync-send fails that
-  one tunnel (`connections_failed++`); the client sees a closed/reset stream
+- **Engine level**: there is no automatic retry with another preset. Within
+  one resolve result, connect attempts race/fall back across the candidate
+  addresses (Happy-Eyeballs-style, under one deadline); if every candidate
+  or the resolve itself fails, that one tunnel fails
+  (`connections_failed++`); the client sees a closed/reset stream
   (HTTP listener sends `502 Bad Gateway` only when the tunnel cannot start;
   `400/500` for parse failures before handoff).
 
@@ -132,9 +138,14 @@ Direct/bypass fallback rules, precisely:
 
 - Parser (`dpi_http_parse_request`, also unit-tested directly): requires
   `CRLF` framing (bare CR/LF and control bytes other than TAB rejected),
-  `METHOD SP target SP HTTP/1.x`. Header block capped at **32768** bytes in
-  the listener. Request line/targets: `CONNECT host[:port]` (default 443,
-  rejects `/`-targets and `://`), `http://` absolute-URI (default 80;
+  `METHOD SP target SP HTTP/1.x`, and well-formed field lines (a
+  non-continuation line without a colon, or with whitespace in the field
+  name, is rejected). Header block capped at **32768** bytes in
+  the listener (the listener stops reading once the header block is
+  complete, so in-flight bodies stay in the kernel buffer for the tunnel
+  instead of tripping the cap). Request line/targets: `CONNECT host[:port]`
+  (default 443, rejects `/`-targets, `://`, and `@`/`?`/`#` in the
+  authority), `http://` absolute-URI (default 80;
   authority `@` userinfo rejected; path capped 1024, host 256), or
   origin-form `/path` resolved via first `Host:` header (default 80).
 - Listener behavior: `CONNECT` → replies
@@ -143,7 +154,9 @@ Direct/bypass fallback rules, precisely:
   origin-form (`dpi_http_rewrite_request`: forces `HTTP/1.1`; for absolute-form
   requests it discards every client `Host:` field and derives one canonical
   `Host:` from the request-target authority, including `[v6]:port` bracketing;
-  drops `Proxy-Connection:` and folded continuations), appends any already-read
+  drops `Proxy-Connection:`, `Proxy-Authorization:` (proxy credentials must
+  not leak to origins), duplicate `Content-Length:` fields (first wins) and
+  colon-less field lines, with their folded continuations), appends any already-read
   body bytes, tunnels with
   `DPI_TUNNEL_PLAIN_HTTP`, `http_rewritten++` on success.
   **Origin-form requests are rejected with 400 by the listener** even though
@@ -157,7 +170,10 @@ Direct/bypass fallback rules, precisely:
   `DPI_TUNNEL_PLAIN_HTTP` is set and nothing has been sent yet
   (`sent_c2s==0`), `tunnel_http_rewrite_pending` rewrites each subsequent
   buffered absolute-URI request line in place up to its header block
-  (`tunnel_rewrite_line`: shrinks only, no `@` authority, path cap enforced).
+  (`tunnel_rewrite_line`: shrinks only, no `@` authority, path cap enforced,
+  authority must match the tunnel's own host:port). Scanning stops at the
+  first body-bearing request (`Content-Length > 0` or `Transfer-Encoding`),
+  since the rewriter has no body-framing state.
 
 ### SOCKS5 (`socks5.c`)
 
@@ -181,10 +197,15 @@ Direct/bypass fallback rules, precisely:
 - Body (≤8192): `FindProxyForURL` with the fixed DIRECT rules quoted in the
   lifecycle diagram, then for each comma-separated `cfg.pac_bypass` entry
   (trim space/tab, strip one leading `.`, escape `\`/`"`, reject control
-  bytes, entries <256 chars):
+  bytes, entries <256 chars; invalid/over-long single entries are skipped
+  because they can never match a host, and when the expanded rules exceed
+  the body cap the remaining entries are dropped — but the response is
+  always a complete valid PAC ending in the PROXY return, never a partial
+  line or a 500 from overflow):
   `if (dnsDomainIs(host, ".<entry>") || host == "<entry>") return "DIRECT";`
   Finally `return "PROXY 127.0.0.1:<http_port>; DIRECT";` — loopback is
-  hardcoded regardless of `bind_addr`.
+  hardcoded regardless of `bind_addr`. The listener also stops reading
+  once the request header block is complete.
 
 ### TLS ClientHello parser (`tls_parser.c`)
 
@@ -212,7 +233,9 @@ Stage A (rewrite, contiguous owned buffer), in order:
    (type `0x0015`, zero bytes) to reach `pad_target` (0 → 512, aligned to 4,
    capped 4096 total; no-op copy if already ≥ target). Preconditions are
    strict — exactly one record, `hs_len == len-9`, extensions end exactly at
-   buffer end — otherwise the transform is skipped silently.
+   buffer end, and no existing `0x0015` extension (a duplicate extension
+   type would corrupt the handshake; padding is skipped instead) —
+   otherwise the transform is skipped silently.
 2. **TLS record split** (only if `DPI_STRAT_TLS_REC_SPLIT` and ClientHello):
    first boundary at `cfg.split_offset` if `5 <= off < len`, else SNI
    midpoint, else `len/2`; body `(len-5)` sliced into `tls_record_count`
@@ -257,14 +280,26 @@ Stage B (segmentation of the Stage A buffer; `DPI_MAX_DESYNC_CHUNKS=12` cap):
 
 States: `T_RESOLVE → T_CONNECT → T_WAIT_INITIAL → T_STAGED → T_RELAY`
 (`T_DRAIN` declared; relay handles both directions until both half-closes
-complete). `T_WAIT_INITIAL` decision rules: non-`0x16` first byte decides
+complete). `T_CONNECT` races the resolve candidate list: a new attempt
+launches every 250 ms, an immediate attempt failure launches the next at
+once, and the whole phase is bounded by a 10 s deadline timer (decoupled
+from `io_timeout_ms`, so a filtered first address cannot hang on kernel
+SYN retries). `T_WAIT_INITIAL` decision rules: non-`0x16` first byte decides
 immediately; `0x16` waits for the full first record
 (`dpi_tls_record_total_len`) then parses (parse failure → opaque decide);
-waiting is also capped by `initial_buf_max` (clamped ≤16384); the one-shot
-`initial_wait_ms` timer (default 120, clamp 1..5000, 0→120) forces a decide
-attempt but does **not** re-arm — if still undecidable at fire time, the
-next client read re-runs the decision. Zero buffered bytes at decide →
-straight to relay. Server EOF during wait closes the tunnel.
+a handshake fragmented across multiple TLS records is waited for and
+defragmented in place to a single record before parsing, so record-split
+still applies; a fully-present but invalid record header decides opaque
+immediately. Waiting is also capped by `initial_buf_max` (clamped ≤16384).
+The `initial_wait_ms` timer (default 120, clamp 10..5000, 0→120) first
+drains the client socket (timers otherwise fire before fd dispatch, and a
+pipelined flight may sit in the kernel), then: zero bytes re-arms another
+window; a still-incomplete record extends in `initial_wait_ms` windows up
+to 2 s after the first byte (concurrent-load/fragmentation grace) and is
+then force-decided opaque, so a slow-drip client cannot hold the tunnel
+indefinitely. The same drain runs at connect-ready. Zero buffered bytes
+at decide → straight to relay. Server EOF during wait enters relay and
+flushes buffered bytes (see limitation 6).
 Relay flow control: `TUNNEL_HIGH_WATER=256 KiB` pauses reads,
 `<128 KiB` resumes; idle timer `io_timeout_ms` (0→65535) refreshed on every
 recv/send in relay/staged paths.
@@ -277,25 +312,37 @@ recv/send in relay/staged paths.
   spaces/control/non-ASCII, leading-dot/`..` hosts, malformed ports
   (host chars `[A-Za-z0-9.-]` or bracketed v6 literal).
 - `dpi_dns_resolve` (loop thread): literal IP → immediate posted callback;
-  cache hit (case-insensitive host key incl. port-stripped addr, port
+  cache hit (case-insensitive host key, port-stripped candidate list, port
   overwritten per-request) → posted. Miss → job on a 256-deep queue consumed
-  by **2 worker pthreads**; overflow → `-EBUSY` posted result. Workers
-  snapshot server/DoH/ttl config **at execution time** (live switches affect
-  queued jobs). Every callback fires exactly once on the loop thread via
-  `dpi_loop_post`; completion carries a copied `sockaddr_storage`.
+  by **8 worker pthreads**; overflow → `-EBUSY` posted result. Identical
+  lookups already in flight are **coalesced**: the later caller attaches as
+  a waiter to the running job (own port applied at fan-out) instead of
+  consuming another worker, and queued jobs re-check the cache before
+  paying for a network lookup. Workers snapshot server/DoH/ttl config
+  **at execution time** (live switches affect queued jobs; coalescing only
+  attaches within the same cache generation). Every callback fires exactly
+  once on the loop thread via `dpi_loop_post`; completion carries a copied
+  `dpi_addr_list_t` (≤4 candidates in resolver preference order).
 - Resolution modes (exclusive, no cross-fallback):
   1. UDP server configured → RFC 1035 exchange(s) to that server only,
      A (type 1) then AAAA (28): transport error fails fast, parse/no-answer
-     tries the next type. 2000 ms timeout per exchange, xorshift thread-local
-     query ID, compression-pointer-safe answer parser (strictly-backwards
-     pointers, ≤128 jumps). Failure logs and returns `-EHOSTUNREACH`.
-  2. DoH URL and/or hook present → call host hook (128-byte IP buffer);
-     missing hook → fail. No fallback to UDP/system.
-  3. Otherwise system `getaddrinfo(AF_UNSPEC, SOCK_STREAM)`, first v4/v6 hit.
+     tries the next type. 1200 ms timeout per exchange with one retransmit
+     at 400 ms, xorshift thread-local query ID, compression-pointer-safe
+     answer parser (strictly-backwards pointers, ≤128 jumps). A mismatched-ID
+     (likely spoofed) datagram gets a 250 ms grace for the real answer, then
+     fails the qtype as `-EPROTO` so the next type is tried quickly instead
+     of pinning a worker for the full timeout. All A answers (≤4) become
+     connect candidates. Failure logs and returns `-EHOSTUNREACH`.
+  2. DoH URL and/or hook present → call host hook (128-byte IP buffer,
+     single candidate); missing hook → fail. No fallback to UDP/system.
+  3. Otherwise system `getaddrinfo(AF_UNSPEC, SOCK_STREAM)`; all v4/v6
+     results (deduped, ≤4) become connect candidates.
 - Invalid configured server → warn + treated as SYSTEM (in `apply_server_locked`).
-- Cache: 256 buckets, max 1024 entries, prune-on-full only; TTL =
-  `min(answer_ttl if >0, clamp(cache_ttl_sec,30,3600))`, default config
-  300 s. DoH/system results have answer TTL 0 → cache TTL applies. Flush
+- Cache: 256 buckets, max 1024 entries (positive and negative), prune-on-full
+  only; positive TTL = `min(answer_ttl if >0, clamp(cache_ttl_sec,30,3600))`,
+  default config 300 s. Failures are cached negatively for 10 s so a dead
+  domain cannot re-consume a worker at full timeout cost on every retry.
+  DoH/system results have answer TTL 0 → cache TTL applies. Flush
   bumps a generation counter so in-flight workers' `cache_put` is discarded.
   Queue/cache flushes happen on server change and on DoH hook change.
 - Exposed wire helpers for the Swift DoH transport:
@@ -307,7 +354,7 @@ recv/send in relay/staged paths.
 Applied on create and on every update: strings force-NUL-terminated, empty
 `bind_addr`→`127.0.0.1`; unknown flag bits masked out; bad preset→CUSTOM;
 ttl 1..6; ttl_delay 0→2, >20→20; chunk_delay >10→10; tcp_split_count 0→3,
-2..`DPI_MAX_TCP_SPLIT` (8); tls_record_count 0→2, 2..4; initial_wait 0→120, >5000→5000;
+2..`DPI_MAX_TCP_SPLIT` (8); tls_record_count 0→2, 2..4; initial_wait 0→120, <10→10, >5000→5000;
 initial_buf_max 0→16384, >16384→16384; io_timeout 0→65535; dns_cache_ttl 0→300.
 Defaults (`dpi_config_default`): ports 8080/10808/8081, all listeners on,
 flags 0 / preset NONE, tcp 3, tls records 2, chunk delay 1 ms, ttl 1 @2 ms,
@@ -332,12 +379,16 @@ dns_server empty, cache 300 s, pac_bypass empty.
   (stopped or on engine thread) or via a posted task (loop thread).
 - Stats (`dpi_stats_t`, 17 counters): incremented via `DPI_STAT_*` macros
   under `stats_lock`. Semantics notes: `tls_sni_parsed` counts parsed SNIs
-  in `tunnel_decide`; `tls_rec_split_applied` counts flag-set+TLS regardless
-  of actual split success; `desync_applied` counts plans with >1 segment or
-  non-RAW kind; `tcp_split_applied` counts finished staged plans with >1
-  segment (including TTL-only segmentation); `ttl_disorder_applied` counts
-  successful low-TTL socket sets; `http_rewritten` counts listener-level
-  absolute-URI rewrites only.
+  in `tunnel_decide`; `tls_rec_split_applied` counts plans whose staged
+  buffer actually contains >1 TLS record (re-counted from the bytes);
+  `desync_applied` counts plans where a Stage A rewrite changed bytes
+  (`plan.transformed`) or Stage B produced >1 segment — sniffed payload
+  kind alone does not count; `tcp_split_applied` counts finished staged
+  plans with the TCP-split flag set and >1 segment; `ttl_disorder_applied`
+  counts successful low-TTL socket sets (a failed restore is logged and
+  retried at later staging boundaries, a failed set is logged and skipped);
+  `http_rewritten` counts
+  listener-level absolute-URI rewrites only.
 
 ## Swift / iOS Layer Internals
 
@@ -355,6 +406,15 @@ dns_server empty, cache 300 s, pac_bypass empty.
   during the async start. Handles are single-use in Swift: stop = stop +
   destroy + nil; start = fresh `dpicore_create`. Stats and DNS cache reset
   on every restart.
+- Failure state is an explicit `hasStatusError` flag (set on failed
+  start/stop/restart/update, cleared on transitions/success) driving the
+  banner and status dot — the UI never substring-matches localized
+  `statusText`. Both start and restart completions re-push the live config
+  (`pushConfigIfDiverged`) when preset/DNS changed during the async
+  transition. Live-update return codes are honored: DNS switches only
+  note a cache flush on success, tester probes are skipped (recorded as
+  failed) when a preset update fails, and a failed tester restore sets
+  the error flag instead of leaving the engine on a test preset silently.
 - `scenePhase`: `.background` stops the 1 s stats poller, `.active` resumes
   it if running. The engine is **never** stopped by scene changes.
 - Stats polling: 1 s `Task` loop, uses `statsIfAvailable()` (try-lock;
@@ -389,7 +449,11 @@ dns_server empty, cache 300 s, pac_bypass empty.
   1024–65535 distinct); Cancel/swipe discards, Save copies to `AppModel`,
   marks preset Custom, and **restarts** the engine. It has no toggles for
   the three inherited strategy bits (record-split/TCP/TTL) — those persist
-  from the last applied preset (see AGENTS.md gotcha).
+  from the last applied preset (see AGENTS.md gotcha) and are now shown
+  read-only (On/Off) in the Features section and the import preview so
+  inert steppers are visible before saving. The PAC bypass field mirrors
+  `ShareableConfig` validation (>511 UTF-8 bytes or control characters
+  block Save with an inline error instead of truncating silently in C).
 - Persistence (`UserDefaults`, guarded by `isLoadingDefaults`): ports,
   `dnsProvider`, `customDNSServer`, `testerURLs` only. Legacy `UInt16`
   port values are tolerated on read. Invalid/duplicate persisted ports are
@@ -429,12 +493,25 @@ dns_server empty, cache 300 s, pac_bypass empty.
   PAC — custom tuning values are **not** carried except when the preset is
   `.custom`, which reuses the snapshot `baseConfig` verbatim), calls
   `CoreBridge.update`, sleeps 150 ms, then probes each URL through the HTTP
-  listener with an ephemeral `URLSession`
+  listener with an ephemeral `URLSession` (a failed preset update records
+  failed results for that preset without probing, so results are never
+  attributed to the wrong preset)
   (`connectionProxyDictionary` = HTTP+HTTPS proxy `127.0.0.1:<httpPort>`,
-  PAC disabled, 12 s/20 s timeouts, no cache). PASS = HTTP 200..<400.
+  PAC disabled, 10 s first-byte / 15 s total timeouts, no cache). PASS =
+  HTTP 200..<400. The URL section also offers **Load region list** presets
+  (`TesterRegionList`): Turkey, Russia, and China lists of 12 URLs each —
+  2 non-blocked controls first (`example.com`, `cloudflare.com`; failing
+  controls implicate network/DNS, not the preset), then 10 widely reported
+  blocked sites per region (Turkey includes discord.com, pornhub.com,
+  jav.guru, pastebin.com, roblox.com). Loading a list replaces the
+  persisted tester URLs atomically while idle.
   Results stream to the UI with progress; `AppModel` snapshots the pre-test
   config and restores it via `update` at the end unless the run was
   cancelled/superseded (`activeTestID` + `cancelTesterForStateChange`).
+  A main-screen DNS switch also cancels the run (otherwise the tester
+  restore would overwrite the new DNS with its snapshot), and a new run
+  cannot start until a cancelled task has fully unwound
+  (`testerTaskActive`, cleared only by the task itself).
   Requires a running engine; tester URLs default to `https://example.com`
   and persist (scheme defaults to https when omitted).
 
@@ -467,8 +544,10 @@ dns_server empty, cache 300 s, pac_bypass empty.
   toggle, default off; started only while the engine is running (toggle-on
   while running, engine start, or restart) and stopped on engine stop —
   toggling on while stopped does not start audio. Interruption `.began`
-  pauses engine/player; `.ended` resumes only with `.shouldResume`,
-  restarting session/engine/loop. Cleanup deactivates the session with
+  pauses engine/player and reports inactive; `.ended` resumes only with
+  `.shouldResume` (otherwise it also reports inactive, so the UI never
+  claims playback while paused and a later start can recover), restarting
+  session/engine/loop. Cleanup deactivates the session with
   `.notifyOthersOnDeactivation` and clears `isActive`. The file's own header
   notes App Store review would reject silent-audio keep-alive — this targets
   sideloaded/development builds.
@@ -558,10 +637,14 @@ Verified in source (not speculative):
    later record, or record >18432 B) parse as `-EAGAIN` → opaque fallback →
    only Stage B segmentation on the raw buffer (with SNI-mid unavailable,
    split falls back to midpoint).
-3. **Silent desync degradation is invisible.** Pad/record-split precondition
-   failures, TTL `setsockopt` failures, and OOB send failures are swallowed;
-   stats may still count a plan as applied (see stats semantics above).
-   Users cannot distinguish "strategy ran" from "strategy was attempted".
+3. **Silent desync degradation is mostly invisible.** Pad/record-split
+   precondition failures are still swallowed (now including the
+   already-padded ClientHello case, which skips padding rather than
+   emitting a duplicate extension), but TTL set/restore failures and
+   MSG_OOB failures are logged, and `desync_applied` only counts plans
+   that actually transformed bytes or segmented (see stats semantics).
+   Users still cannot distinguish "strategy ran" from "strategy was
+   attempted" for Stage A precondition failures from the UI alone.
 4. **Single-address listeners.** First successful `getaddrinfo` entry only;
    `bind_addr=0.0.0.0` yields one (v4) socket, `::` yields v6-only
    (`IPV6_V6ONLY`). The PAC fallback still hardcodes `127.0.0.1`, so LAN
@@ -570,13 +653,25 @@ Verified in source (not speculative):
    `https://` absolute-URIs → 400; no chunked-request handling (framing is
    header-scan only; bodies are opaque tunnel bytes). SOCKS5 is no-auth
    CONNECT-only (the `0x07`/`0x08` replies exist; UDP/BIND/auth do not).
-6. **One-shot initial timer does not re-arm.** If the initial-payload timer
-   fires while a TLS record is still incomplete (and no cap reached), no new
-   timer is scheduled; the decision waits for the next client bytes.
+6. **Initial-wait grace is bounded.** The initial timer drains the client
+   socket before deciding (timers fire before fd dispatch); an incomplete
+   first record is then extended in `initial_wait_ms` windows up to 2 s
+   after the first byte — covering fragmentation and single-loop-thread
+   load — and force-decided (opaque) at that bound, so a slow-drip client
+   cannot hold the tunnel in `T_WAIT_INITIAL` indefinitely. A handshake
+   fragmented across TLS records is defragmented in place before parsing.
+   With zero bytes buffered the window re-arms (bounded by the idle timer)
+   so a briefly idle client still gets its first payload staged.
+   Separately, a server EOF during the wait force-decides and flushes
+   buffered banner bytes through relay instead of discarding them.
 7. **DNS is exclusive-mode with no fallback.** Configured UDP failure does
    not fall back to system/DoH and vice versa. DoH is POST-only RFC 8484
-   (no GET), A-then-AAAA only on `ENOENT`. UDP DNS has no TCP fallback for
-   truncated (TC-bit) answers — the parser ignores TC entirely.
+   (no GET), A-then-AAAA only on `ENOENT`, and returns a single candidate
+   (the public hook writes one IP); UDP/system results carry up to 4
+   candidates for connect racing. UDP DNS has no TCP fallback for
+   truncated (TC-bit) answers — the parser ignores TC entirely. Stray
+   wrong-ID datagrams are dropped with a 250 ms grace for the real answer,
+   then the qtype fails fast. Failures are negatively cached for 10 s.
 8. **O(n) loop entry lookup.** `find_entry` linear-scans all fds per event;
    no fd→entry map. Fine at loopback-proxy scale, a ceiling under load.
 9. **Swift-side persistence quirk.** Tuning/PAC/keep-alive choices do not

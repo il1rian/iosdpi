@@ -39,7 +39,7 @@ core/src/socks5.c              SOCKS5 listener + codec (no-auth, CONNECT only)
 core/src/pac.c                 PAC listener: FindProxyForURL from pac_bypass + http_port
 core/src/tls_parser.c          Bounds-checked single-record ClientHello/SNI parser
 core/src/desync.c              Stage A rewrites + Stage B segmentation plan + TTL helpers
-core/src/dns.c                 Async resolver: cache, 2 workers, RFC1035 UDP, DoH hook
+core/src/dns.c                 Async resolver: cache (+10s negative), 8 workers, in-flight coalescing, RFC1035 UDP, DoH hook, <=4-candidate lists
 core/src/util.c                Log gate, dpi_buf_t, socket helpers, listener factory, host:port
 core/Makefile                  lib/test/asan/clean; clang C11 -Wall -Wextra -Werror
 tests/test_main.c + test_*.c   8 suites (tls_parser, desync, dns, http_proxy, socks5, pac, engine, integration); --list / <suite>
@@ -55,7 +55,7 @@ ios/App/DNSSettings.swift      DNSProvider presets, validation (via C classifier
 ios/App/ContentView.swift      Main Form: status/ports/stats/strategy/DNS/keep-alive/logs + floating bar
 ios/App/CustomTuningView.swift Draft tuning editor + share/import; Save -> commitCustomTuning (restart)
 ios/App/ConfigExport.swift     ShareableConfig: iosdpi:// links + JSON, resilient decode, strict validate
-ios/App/StrategyTester.swift   Sequential preset tester via live update + URLSession through HTTP proxy
+ios/App/StrategyTester.swift   Sequential preset tester via live update + URLSession through HTTP proxy; TesterRegionList (TR/RU/CN x12: 2 controls + 10 blocked)
 ios/App/SetupGuideView.swift   Wi-Fi steps (Configure Proxy -> Automatic -> PAC URL) + copyable values
 ios/App/BackgroundKeepAlive.swift  Silent AVAudioPlayerNode loop (.playback/.mixWithOthers)
 ios/App/LogConsoleView.swift   Monospace log viewer (copy/clear/autoscroll)
@@ -82,10 +82,12 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
 3. Apps CONNECT (HTTPS) or send `http://` absolute-URI via HTTP listener, or
    SOCKS5 CONNECT. Listener `loop_del`s fd, captures post-header `prebuf`,
    hands fd to `dpi_tunnel_start`.
-4. Tunnel: async DNS → non-blocking upstream connect → buffer first payload
-   (`initial_wait_ms` default 120 ms, cap 16384 B) → desync plan (Stage A/B)
-   → staged send → bidirectional relay (256 KiB/128 KiB watermarks, idle
-   timer). Responses are never desynced. No retry/second preset on failure.
+4. Tunnel: async DNS (<=4 candidates) → racing non-blocking upstream
+   connect (250 ms stagger, 10 s deadline) → buffer first payload
+   (`initial_wait_ms` default 120 ms + 2 s grace, cap 16384 B) → desync plan
+   (Stage A/B) → staged send → bidirectional relay (256 KiB/128 KiB
+   watermarks, idle timer). Responses are never desynced. No retry/second
+   preset on total failure.
 5. **Stop**: `dpicore_stop` directly wakes/stops the loop and joins its thread;
    teardown stops listeners, joins DNS workers, closes all core-registered
    accepted connections/tunnels, then frees the loop. Swift destroys handle.
@@ -137,7 +139,8 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
 - **PAC hardcodes loopback**: fallback is `PROXY 127.0.0.1:<http_port>; DIRECT`
   regardless of `bind_addr`. App always binds `127.0.0.1`, forces all listeners
   on; LAN bind is C-API/test-only.
-- **Custom inherits bits**: Custom tuning has no record-split/TCP/TTL toggles;
+- **Custom inherits bits**: Custom tuning has no record-split/TCP/TTL toggles
+  (the inherited bits are shown read-only On/Off in Features + import preview);
   Custom uses `strategyFlags` left by last preset/`mirror()`.
   `ShareableConfig` carries those 3 bits explicitly — keep in sync.
 - **Persistence**: only ports (1024–65535, distinct), DNS provider/custom,
@@ -170,14 +173,33 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   the TTL fast-retransmit tail (storage cap `DPI_MAX_DESYNC_CHUNKS` = 12).
 - **Origin-form rejected**: parser accepts origin-form via `Host:`, listener
   400s it. Only CONNECT + absolute-URI tunnel. `https://` absolute-URI → 400.
-- **Stats approximate**: `tls_rec_split_applied` = flag+TLS (pre-send),
-  `desync_applied` = any non-raw plan, bytes flushed to core stats at close.
+- **Stats approximate**: `tls_rec_split_applied` = staged buffer actually
+  contains >1 TLS record, `desync_applied` = Stage A transform or >1 segment
+  (sniffed kind alone does not count), bytes flushed to core stats at close.
 - **Single-socket listeners**: first bindable `getaddrinfo` entry only
   (`IPV6_V6ONLY` for v6); no dual-stack.
+- **Connect racing**: resolve returns <=4 candidates (`dpi_addr_list_t`,
+  internal only; public single-IP types unchanged); `T_CONNECT` races them
+  at 250 ms stagger under a 10 s deadline (never `io_timeout_ms`), winner
+  takes the tunnel, losers del+close. DoH stays single-candidate.
+- **Initial-wait grace**: timer/connect-ready drain the client socket before
+  deciding; incomplete records extend in `initial_wait_ms` windows to 2 s
+  after first byte; multi-record handshakes defragment in place to one
+  record before parse/split. Within the grace window, never force-decide
+  a partial flight opaque.
+- **DNS burst**: 8 workers + in-flight coalescing (same generation only,
+  per-waiter port) + queued cache recheck + 10 s negative cache. UDP:
+  1200 ms exchange, one retransmit at 400 ms, wrong-ID grace 250 ms ->
+  `-EPROTO` next qtype. PAC: half-closed complete requests still answered;
+  close drains queued input (FIN not RST).
 - **Locked contracts**: never reorder preset/strategy raw values, no OS headers
   in `dpicore_types.h`, `internal.h` changes update all call sites same commit.
 - **Tester restore**: per-preset live update + 150 ms settle; original config
   restored after run unless cancelled/superseded (`activeTestID` guard).
+  Probe bounds 10 s first-byte / 15 s total (identical all presets/URLs).
+  Region lists (`TesterRegionList`): 12 URLs = 2 controls first +
+  10 blocked (TR includes discord/pornhub/jav.guru/pastebin/roblox);
+  loading replaces persisted tester URLs atomically while idle.
 
 ## Build, Run & Verification
 

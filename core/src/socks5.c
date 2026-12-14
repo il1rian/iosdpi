@@ -425,6 +425,25 @@ static void socks_process(struct socks_conn *c) {
     }
 }
 
+/* True when the buffered greeting/request is complete, so processing can
+ * start and any pipelined payload stays in the kernel socket buffer for
+ * the tunnel instead of tripping the input cap. */
+static int socks_input_complete(struct socks_conn *c) {
+    if (c->stage == SOCKS_GREETING) {
+        size_t need = 0;
+        return dpi_socks5_parse_greeting(c->in.p, c->in.len, &need) == 1;
+    }
+    if (c->stage == SOCKS_REQUEST) {
+        size_t need = 0;
+        char host[DPI_MAX_HOST_LEN];
+        uint16_t port = 0;
+        uint8_t cmd = 0;
+        return dpi_socks5_parse_request(c->in.p, c->in.len, host, sizeof(host),
+                                        &port, &cmd, &need) == 1;
+    }
+    return 0;
+}
+
 static void socks_on_io(dpi_loop_t *loop, int fd, uint32_t events, void *user) {
     struct socks_conn *c = (struct socks_conn *)user;
 
@@ -449,6 +468,9 @@ static void socks_on_io(dpi_loop_t *loop, int fd, uint32_t events, void *user) {
                 if (dpi_buf_append(&c->in, tmp, (size_t)n) != 0) {
                     socks_close_conn(c);
                     return;
+                }
+                if (socks_input_complete(c)) {
+                    break;
                 }
                 continue;
             }

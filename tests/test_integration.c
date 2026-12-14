@@ -404,11 +404,13 @@ int test_integration_suite(void) {
     T_SUITE_BEGIN("integration");
 
     if (access(script, R_OK) != 0) {
-        printf("  SKIP integration: mock server not found at %s\n", script);
+        /* A missing harness prerequisite is a FAIL, not a silent pass:
+         * green QA must mean the integration suite actually ran. */
+        T_CHECK_MSG(0, "integration prerequisite missing: %s", script);
         return g_failures;
     }
     if (mkdtemp(tmpdir) == NULL) {
-        printf("  SKIP integration: mkdtemp failed\n");
+        T_CHECK_MSG(0, "integration prerequisite missing: mkdtemp failed");
         return g_failures;
     }
 
@@ -435,7 +437,7 @@ int test_integration_suite(void) {
 
     server_spawn = spawn_child(server_argv, &server_pid);
     if (server_spawn == -ENOENT) {
-        printf("  SKIP integration: python3 not found\n");
+        T_CHECK_MSG(0, "integration prerequisite missing: python3 not found");
         cleanup_tmp(tmpdir);
         return g_failures;
     }

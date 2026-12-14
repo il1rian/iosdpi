@@ -131,9 +131,16 @@ final class BackgroundKeepAlive: ObservableObject {
         case .began:
             player.pause()
             engine.pause()
+            // Report inactive while interrupted: otherwise the UI claims
+            // keep-alive is running, start() stays a no-op, and an
+            // interruption without shouldResume can never recover.
+            isActive = false
         case .ended:
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue ?? 0)
-            guard options.contains(.shouldResume) else { return }
+            guard options.contains(.shouldResume) else {
+                isActive = false
+                return
+            }
             do {
                 try AVAudioSession.sharedInstance().setActive(true)
                 sessionActive = true

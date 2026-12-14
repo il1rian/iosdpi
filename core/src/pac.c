@@ -130,10 +130,24 @@ static size_t pac_build_body(const dpi_config_t *cfg, char *body, size_t cap) {
                 memcpy(entry, p, len);
                 entry[len] = '\0';
                 if (pac_escape_domain(entry, escaped, sizeof(escaped)) == 0) {
+                    size_t before = used;
+
+                    if (cap - used < 256) {
+                        /* Reserve room for the final PROXY return. */
+                        break;
+                    }
+
                     if (pac_append(body, cap, &used,
                                    "  if (dnsDomainIs(host, \".%s\") || host == "
                                    "\"%s\") return \"DIRECT\";\n",
                                    escaped, escaped) != 0) {
+                        /* Entry does not fit: roll back the partial line
+                         * and stop, so the final PROXY return still fits
+                         * and the response stays a complete, valid PAC
+                         * with the rules that did fit. (Invalid/over-long
+                         * single entries are likewise skipped above.) */
+                        used = before;
+                        body[used] = '\0';
                         break;
                     }
                 }
@@ -175,6 +189,23 @@ static void pac_close_conn(struct pac_conn *c) {
     if (c->fd >= 0) {
         if (c->core != NULL && c->core->loop != NULL) {
             (void)dpi_loop_del(c->core->loop, c->fd);
+        }
+        /* Lingering drain: closing a socket with unread received data
+         * sends RST, which can make the client discard the PAC response
+         * just flushed (Safari fetches PAC on its own connection, often
+         * half-closed/pipelined). Half-close our side, then discard
+         * whatever is already queued so the close is a clean FIN. */
+        (void)shutdown(c->fd, SHUT_WR);
+        {
+            int i;
+
+            for (i = 0; i < 16; i++) {
+                uint8_t tmp[2048];
+                ssize_t n = recv(c->fd, tmp, sizeof(tmp), 0);
+                if (n <= 0) {
+                    break;
+                }
+            }
         }
         dpi_close(c->fd);
         c->fd = -1;
@@ -370,10 +401,19 @@ static void pac_on_io(dpi_loop_t *loop, int fd, uint32_t events, void *user) {
                 pac_close_conn(c);
                 return;
             }
+            if (find_header_end(c->in.p, c->in.len) != SIZE_MAX) {
+                break;
+            }
             continue;
         }
         if (n == 0) {
-            pac_close_conn(c);
+            /* Peer half-closed: a complete request already buffered must
+             * still be answered (the client can still receive). */
+            if (find_header_end(c->in.p, c->in.len) != SIZE_MAX) {
+                pac_handle_request(c);
+            } else {
+                pac_close_conn(c);
+            }
             return;
         }
         if (errno == EINTR) {

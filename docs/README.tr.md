@@ -107,7 +107,9 @@ iOS uygulamasının kendisi, Xcode/XcodeGen'li macOS veya GitHub Actions gerekti
    - Aynı PAC URL'si kullandığınız her Wi-Fi ağı için yeniden girilmelidir.
 3. **Doğrulayın.** Safari'de `https://example.com` adresini açın. Yüklenirse trafik
    akıyor demektir. Ardından, ön ayarları URL'lerinize karşı karşılaştırmak için
-   uygulama içi **Strateji Test Edici**'yi (alt çubuk **Test**) kullanın.
+   uygulama içi **Strateji Test Edici**'yi (alt çubuk **Test**) kullanın —
+   önceden hazırlanmış Türkiye / Rusya / Çin URL listelerini (2 kontrol
+   sitesi + 10 yaygın engelli site) yükleyebilir.
 4. **Durdurun / geri alın.** Uygulamada **Durdur**'a dokunun ve/veya Ayarlar'da
    'Proxy'yi Yapılandır'ı **Kapalı**'ya geri alın. Her ağ için adım 2'yi tekrarlayın.
 

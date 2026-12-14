@@ -89,7 +89,9 @@ int test_tls_parser_suite(void) {
     T_CHECK_EQ(info.sni_offset, 0);
     T_CHECK_EQ(info.sni_mid, 0);
 
-    /* 5. Truncation at every prefix: -EAGAIN/-EPROTO, never OOB. */
+    /* 5. Truncation at every prefix: exactly -EAGAIN (record incomplete),
+     * never -EPROTO (which would make the tunnel forward a partial record
+     * opaquely instead of waiting for the rest). */
     T_CHECK_EQ(build_clienthello(g_ch, sizeof(g_ch), &len, "trunc.example", 1,
                                  64, 1, 1, 1, 32),
                0);
@@ -100,8 +102,7 @@ int test_tls_parser_suite(void) {
             if (i == len) {
                 T_CHECK_EQ(rc, 0);
             } else {
-                T_CHECK_MSG(rc == -EAGAIN || rc == -EPROTO,
-                            "prefix %zu returned %d", i, rc);
+                T_CHECK_MSG(rc == -EAGAIN, "prefix %zu returned %d", i, rc);
             }
         }
     }
@@ -118,6 +119,16 @@ int test_tls_parser_suite(void) {
             rc = dpi_tls_parse_client_hello(copy, len, &info);
             T_CHECK_MSG(rc == 0 || rc == -EAGAIN || rc == -EPROTO,
                         "corrupt pos %zu rc %d", pos, rc);
+            if (rc == 0) {
+                T_CHECK(info.sni_offset + info.sni_len <= len);
+                T_CHECK_EQ(info.sni_mid,
+                           info.sni_len ? info.sni_offset + info.sni_len / 2 : 0);
+                if (info.sni_len > 0 &&
+                    info.sni_offset + info.sni_len <= len) {
+                    T_CHECK(memcmp(copy + info.sni_offset, info.sni,
+                                   info.sni_len) == 0);
+                }
+            }
         }
     }
 
@@ -134,6 +145,9 @@ int test_tls_parser_suite(void) {
                 rc = dpi_tls_parse_client_hello(buf, n, &info);
                 T_CHECK_MSG(rc == 0 || rc == -EAGAIN || rc == -EPROTO,
                             "fuzz iter %zu len %zu rc %d", i, n, rc);
+                if (rc == 0) {
+                    T_CHECK(info.sni_offset + info.sni_len <= n);
+                }
             }
             free(buf);
         }

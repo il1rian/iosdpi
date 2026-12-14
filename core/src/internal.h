@@ -52,6 +52,8 @@ struct dpicore {
     pthread_mutex_t stats_lock;
     pthread_mutex_t callback_lock; /* protects DoH callback + DNS handle */
     pthread_mutex_t cfg_lock;      /* serializes cfg assignment vs identity reads in update_config/getters */
+    pthread_mutex_t lifecycle_lock; /* serializes start/stop/destroy transitions */
+    pthread_mutex_t update_lock;   /* serializes concurrent update_config calls */
 
     struct dpi_loop *loop;
     struct dpi_dns *dns;
@@ -73,7 +75,7 @@ struct dpicore {
     pthread_t thread;
     atomic_int running;      /* 1 while the loop thread is alive        */
     atomic_int stop_requested;
-    int started_once;
+    atomic_int started_once; /* read lock-free on stop/destroy fast paths */
 };
 
 /* Locked statistics increment; safe from any thread. */
@@ -262,6 +264,7 @@ typedef struct dpi_desync_plan {
     bool use_ttl;
     uint8_t low_ttl;
     bool use_oob;         /* inject one MSG_OOB byte before segment 0    */
+    bool transformed;     /* a Stage A rewrite actually changed the bytes */
 } dpi_desync_plan_t;
 
 /*
@@ -308,9 +311,19 @@ int dpi_sock_restore_ttl(int fd, int orig_ttl, int level, int opt);
 
 typedef struct dpi_dns dpi_dns_t;
 
+#define DPI_MAX_RESOLVED_ADDRS 4
+
+/* Up to DPI_MAX_RESOLVED_ADDRS candidate addresses (port already applied)
+ * for one host, in resolver preference order. The tunnel races/falls back
+ * across this list instead of pinning a single possibly-dead address. */
+typedef struct dpi_addr_list {
+    struct sockaddr_storage addrs[DPI_MAX_RESOLVED_ADDRS];
+    socklen_t lens[DPI_MAX_RESOLVED_ADDRS];
+    size_t count;
+} dpi_addr_list_t;
+
 typedef void (*dpi_resolve_cb)(void *user, int err,
-                               const struct sockaddr_storage *addr,
-                               socklen_t addrlen);
+                               const dpi_addr_list_t *addrs);
 
 /*
  * Create a resolver bound to `core`'s loop. server may be NULL/empty for

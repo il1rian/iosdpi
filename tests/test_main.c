@@ -45,13 +45,21 @@ int main(int argc, char **argv) {
             continue;
         }
         before = g_failures;
-        failures += k_suites[i].fn();
+        /* Suite return values are historically inconsistent (some return
+         * cumulative g_failures); the atomic counters are the truth. */
+        (void)k_suites[i].fn();
         if (g_failures == before) {
             printf("  ok   %s\n", k_suites[i].name);
         } else {
             printf("  FAIL %s (%d)\n", k_suites[i].name, g_failures - before);
         }
     }
+
+    if (only != NULL && g_checks == 0) {
+        fprintf(stderr, "unknown suite '%s' (try --list)\n", only);
+        return 2;
+    }
+    failures = g_failures;
 
     printf("==================\n");
     printf("checks: %d, failures: %d\n", g_checks, failures);

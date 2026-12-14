@@ -224,6 +224,25 @@ static void test_record_split(void) {
                                         NULL),
                    0);
         free(out);
+        out = NULL;
+        /* Coalesced second record: primitive expects exactly one record. */
+        {
+            uint8_t copy[8192];
+            memcpy(copy, g_ch, ch_len);
+            memcpy(copy + ch_len, g_ch, 5);
+            T_CHECK_EQ(dpi_tls_record_split(copy, ch_len + 5, 40, 2, &out,
+                                            &out_len, NULL),
+                       -EINVAL);
+        }
+        /* Unsupported record version minor. */
+        {
+            uint8_t copy[8192];
+            memcpy(copy, g_ch, ch_len);
+            copy[2] = 0x05;
+            T_CHECK_EQ(dpi_tls_record_split(copy, ch_len, 40, 2, &out, &out_len,
+                                            NULL),
+                       -EINVAL);
+        }
     }
 }
 
@@ -293,6 +312,22 @@ static void test_pad(void) {
         copy[ch_len] = 0;
         T_CHECK_EQ(dpi_tls_pad(copy, ch_len + 1, 1024, &out, &out_len),
                    -EINVAL);
+    }
+
+    /* Client already sent RFC 7685 padding: appending a second padding
+     * extension would create a duplicate extension type. Padding is
+     * skipped (-EINVAL) when more bytes are needed, and is a plain copy
+     * when the target is already met. */
+    {
+        size_t plen = 0;
+        T_CHECK_EQ(build_clienthello(g_ch, sizeof(g_ch), &plen, "pad.example",
+                                     1, 32, 0, 1, 1, 16),
+                   0);
+        T_CHECK_EQ(dpi_tls_pad(g_ch, plen, 1024, &out, &out_len), -EINVAL);
+        T_CHECK_EQ(dpi_tls_pad(g_ch, plen, 1, &out, &out_len), 0);
+        T_CHECK_EQ(out_len, plen);
+        free(out);
+        out = NULL;
     }
 }
 
@@ -380,6 +415,24 @@ static void test_build_plan(void) {
         check_segments(&plan);
         T_CHECK(plan.sni_len == tls.sni_len);
         T_CHECK_EQ(plan.sni_offset, tls.sni_offset);
+        /* Without record splitting the SNI is contiguous at its offset.
+         * With record splitting at the SNI midpoint the hostname spans
+         * two records by design, so it is not contiguous in app_buf. */
+        if (!(flags & DPI_STRAT_TLS_REC_SPLIT) && plan.sni_len > 0 &&
+            plan.sni_offset + plan.sni_len <= plan.app_len) {
+            T_CHECK_MEM_EQ(plan.app_buf + plan.sni_offset, tls.sni,
+                           tls.sni_len);
+        }
+        if (flags == 0) {
+            /* No strategies: bytes pass through untouched and the plan
+             * must not claim a transform (stats honesty). */
+            T_CHECK(!plan.transformed);
+            T_CHECK_EQ(plan.app_len, ch_len);
+            T_CHECK_MEM_EQ(plan.app_buf, g_ch, ch_len);
+        }
+        if ((flags & DPI_STRAT_TLS_PAD) || (flags & DPI_STRAT_TLS_REC_SPLIT)) {
+            T_CHECK(plan.transformed);
+        }
         if (flags & DPI_STRAT_TLS_PAD) {
             T_CHECK(plan.app_len >= 1024);
         }
@@ -422,6 +475,27 @@ static void test_build_plan(void) {
         T_CHECK_EQ(plan.seg_off[1], 40);
         check_segments(&plan);
         dpi_desync_plan_free(&plan);
+    }
+
+    /* Record split before the SNI shifts it by one record header, and the
+     * hostname bytes must be found at the remapped offset. */
+    {
+        dpi_desync_plan_t plan;
+        cfg.flags = DPI_STRAT_TLS_REC_SPLIT;
+        cfg.split_offset = 40;
+        T_CHECK(tls.sni_offset > 40);
+        T_CHECK_EQ(dpi_desync_build_plan(&cfg, g_ch, ch_len, &tls, &plan), 0);
+        T_CHECK(plan.transformed);
+        /* Shifted by one record header per record boundary before it. */
+        T_CHECK(plan.sni_offset >= tls.sni_offset + 5);
+        T_CHECK_EQ((plan.sni_offset - tls.sni_offset) % 5, 0);
+        T_CHECK(plan.sni_offset + plan.sni_len <= plan.app_len);
+        if (plan.sni_offset + plan.sni_len <= plan.app_len) {
+            T_CHECK_MEM_EQ(plan.app_buf + plan.sni_offset, "plan.example", 12);
+        }
+        check_segments(&plan);
+        dpi_desync_plan_free(&plan);
+        cfg.split_offset = 0;
     }
 
     /* TCP split count is capped at DPI_MAX_TCP_SPLIT by the slicer. */
@@ -484,6 +558,25 @@ static void test_build_plan(void) {
         T_CHECK_EQ(plan.app_len, sizeof(raw) - 1);
         T_CHECK_MEM_EQ(plan.app_buf, raw, sizeof(raw) - 1);
         dpi_desync_plan_free(&plan);
+    }
+
+    /* Tiny payloads with every split strategy: valid 1-segment plans. */
+    {
+        static const uint8_t tiny[] = {0x16, 0x03, 0x01, 0x00, 0x01, 'x'};
+        size_t n;
+
+        cfg.flags = DPI_STRAT_TCP_SPLIT | DPI_STRAT_TTL_DISORDER |
+                    DPI_STRAT_TLS_REC_SPLIT;
+        cfg.split_offset = 0;
+        cfg.http_host_mix_case = false;
+        cfg.http_host_mix_space = false;
+        for (n = 1; n <= sizeof(tiny); n++) {
+            dpi_desync_plan_t plan;
+            T_CHECK_EQ(dpi_desync_build_plan(&cfg, tiny, n, NULL, &plan), 0);
+            check_segments(&plan);
+            T_CHECK_MEM_EQ(plan.app_buf, tiny, n);
+            dpi_desync_plan_free(&plan);
+        }
     }
 
     /* Invalid arguments. */

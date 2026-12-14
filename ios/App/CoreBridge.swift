@@ -270,11 +270,6 @@ final class CoreBridge: @unchecked Sendable {
         return cfg
     }
 
-    func presetName(rawValue: Int) -> String {
-        let preset = dpi_preset_t(rawValue: dpi_preset_t.RawValue(rawValue))
-        return String(cString: dpi_preset_name(preset))
-    }
-
     var versionString: String {
         String(cString: dpi_version_string())
     }

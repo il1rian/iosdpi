@@ -132,8 +132,11 @@ int dpi_tls_record_split(const uint8_t *in, size_t in_len, size_t split_at,
     if (!in || !out || !out_len || in_len < 6) {
         return -EINVAL;
     }
-    if (in[0] != 0x16 || in[1] != 0x03) {
+    if (in[0] != 0x16 || in[1] != 0x03 || in[2] > 0x04) {
         return -EINVAL;
+    }
+    if (((size_t)in[3] << 8 | (size_t)in[4]) != in_len - TLS_RECORD_HEADER) {
+        return -EINVAL; /* not exactly one record */
     }
     body_len = in_len - TLS_RECORD_HEADER;
     if (body_len < 2 || body_len > TLS_MAX_RECORD_BODY) {
@@ -315,6 +318,31 @@ int dpi_tls_pad(const uint8_t *in, size_t in_len, size_t target,
         return 0;
     }
 
+    /* If the client already sent an RFC 7685 padding extension, appending
+     * a second one would produce a ClientHello with a duplicate extension
+     * type, which strict servers reject. Skip padding in that case (the
+     * caller treats -EINVAL as "forward unpadded"). */
+    {
+        size_t eoff = ext_len_off + 2;
+        size_t eend = eoff + ext_total;
+
+        while (eoff + 4 <= eend) {
+            uint16_t etype = rd_u16(in + eoff);
+            size_t elen = rd_u16(in + eoff + 2);
+
+            if (etype == 0x0015) {
+                return -EINVAL;
+            }
+            eoff += 4 + elen;
+            if (eoff > eend) {
+                return -EINVAL;
+            }
+        }
+        if (eoff != eend) {
+            return -EINVAL;
+        }
+    }
+
     base = in_len + 4; /* type(2) + length(2) */
     total = base;
     if (total < target) {
@@ -489,6 +517,11 @@ int dpi_desync_build_plan(const dpi_config_t *cfg, const uint8_t *data,
     }
 
     is_tls = tls && tls->is_tls && tls->is_client_hello;
+    if (is_tls && tls->sni_len > 0 &&
+        (tls->sni_offset > len || tls->sni_len > len - tls->sni_offset)) {
+        /* Inconsistent caller-supplied SNI bounds: trust nothing. */
+        is_tls = false;
+    }
     if (is_tls) {
         plan->kind = (uint8_t)DPI_PAYLOAD_TLS;
         sni_off = tls->sni_offset;
@@ -506,6 +539,9 @@ int dpi_desync_build_plan(const dpi_config_t *cfg, const uint8_t *data,
         size_t tmplen = 0;
         int rc = dpi_tls_pad(stage, stage_len, cfg->pad_target, &tmp, &tmplen);
         if (rc == 0) {
+            if (tmplen != stage_len) {
+                plan->transformed = true;
+            }
             free(owned);
             owned = tmp;
             stage = owned;
@@ -539,6 +575,9 @@ int dpi_desync_build_plan(const dpi_config_t *cfg, const uint8_t *data,
         rc = dpi_tls_record_split(stage, stage_len, rec_split_at, want, &tmp,
                                   &tmplen, &new_off);
         if (rc == 0) {
+            if (tmplen != stage_len) {
+                plan->transformed = true;
+            }
             body_len = stage_len - TLS_RECORD_HEADER;
             bsplit = rec_split_at > TLS_RECORD_HEADER
                          ? rec_split_at - TLS_RECORD_HEADER
@@ -574,6 +613,10 @@ int dpi_desync_build_plan(const dpi_config_t *cfg, const uint8_t *data,
         int rc = dpi_http_host_mix(stage, stage_len, cfg->http_host_mix_case,
                                    cfg->http_host_mix_space, &tmp, &tmplen);
         if (rc == 0) {
+            if (tmplen != stage_len ||
+                (tmplen > 0 && memcmp(tmp, stage, tmplen) != 0)) {
+                plan->transformed = true;
+            }
             free(owned);
             owned = tmp;
             stage = owned;

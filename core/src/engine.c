@@ -550,6 +550,9 @@ int dpi_loop_mod(dpi_loop_t *loop, int fd, uint32_t events) {
     if (e == NULL) {
         return -ENOENT;
     }
+    if (e->events == events) {
+        return 0;
+    }
     e->events = events;
 #if defined(DPI_HAVE_KQUEUE)
     kq_set(loop, e, events);
@@ -1807,13 +1810,25 @@ static void tunnel_touch(struct tunnel *t) {
     if (t->state == T_DONE) {
         return;
     }
-    if (t->idle_timer != NULL) {
-        dpi_timer_cancel(t->idle_timer);
-        t->idle_timer = NULL;
-    }
     ms = dpi_io_timeout_ms(t->core);
-    if (ms == 0) {
-        ms = DPI_IO_TIMEOUT_MAX;
+    if (t->idle_timer != NULL) {
+        /* Only the loop thread touches or cancels this tunnel's timer.
+         * Other threads can still move its heap slot under timer_lock.
+         * The loop recomputes its timeout before sleeping, so no wake. */
+        dpi_timer_t *timer = t->idle_timer;
+        uint64_t deadline = dpi_now_ms() + ms;
+        if (deadline != timer->deadline) {
+            pthread_mutex_lock(&t->loop->timer_lock);
+            uint64_t old = timer->deadline;
+            timer->deadline = deadline;
+            if (deadline < old) {
+                heap_sift_up(t->loop, timer->heap_index);
+            } else {
+                heap_sift_down(t->loop, timer->heap_index);
+            }
+            pthread_mutex_unlock(&t->loop->timer_lock);
+        }
+        return;
     }
     t->idle_timer = dpi_timer_add(t->loop, ms, tunnel_idle_cb, t);
 }
@@ -1829,10 +1844,6 @@ static void tunnel_idle_cb(void *user) {
     DPI_LOG(t->core, DPI_LOG_DEBUG, "tunnel %s:%u idle timeout", t->host,
             (unsigned)t->port);
     tunnel_close(t);
-}
-
-static void tunnel_touch_real(struct tunnel *t) {
-    tunnel_touch(t);
 }
 
 static void tunnel_close(struct tunnel *t) {
@@ -2133,7 +2144,7 @@ static int tunnel_enter_relay(struct tunnel *t) {
         tunnel_fail(t, "loop add failed");
         return -1;
     }
-    tunnel_touch_real(t);
+    tunnel_touch(t);
     tunnel_update_interest(t);
     return 1;
 }
@@ -2172,7 +2183,7 @@ static void tunnel_connect_won(struct tunnel *t, int fd) {
         return;
     }
 
-    tunnel_touch_real(t);
+    tunnel_touch(t);
     initial_ms = t->core->cfg.initial_wait_ms;
     t->initial_deadline_ms =
         dpi_now_ms() + (initial_ms > 0 ? initial_ms : 120u);
@@ -2642,7 +2653,7 @@ static int tunnel_finish_staged(struct tunnel *t) {
         tunnel_fail(t, "loop add failed");
         return -1;
     }
-    tunnel_touch_real(t);
+    tunnel_touch(t);
     tunnel_update_interest(t);
     return 1;
 }
@@ -2729,7 +2740,7 @@ static int tunnel_staged_next(struct tunnel *t) {
                 t->seg_sent += (size_t)n;
                 off += (size_t)n;
                 remain -= (size_t)n;
-                tunnel_touch_real(t);
+                tunnel_touch(t);
                 continue;
             }
             if (n < 0 && errno == EINTR) {

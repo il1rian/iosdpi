@@ -1548,6 +1548,76 @@ static void test_safari_patterns(void) {
     }
 }
 
+/* Traffic must keep the tunnel alive past the original idle deadline.
+ * Once both peers go quiet the same timer must still close it. */
+static void test_relay_idle_refresh(void) {
+    dpi_config_t cfg;
+    dpi_stats_t stats;
+    dpicore_t *core;
+    int listener = dpi_make_listener("127.0.0.1", 0, 4, NULL, 0);
+    int client = -1, server = -1;
+    char buf[256];
+    struct pollfd ready = {listener, POLLIN, 0};
+    const struct timespec pause = {0, 150 * 1000 * 1000};
+
+    T_CHECK(listener >= 0);
+    if (listener < 0) {
+        return;
+    }
+    dpi_config_default(&cfg);
+    cfg.enable_pac = cfg.enable_socks = false;
+    cfg.http_port = 0;
+    cfg.io_timeout_ms = 600;
+    core = dpicore_create(&cfg, NULL, NULL);
+    T_CHECK(core != NULL);
+    if (core == NULL) {
+        close(listener);
+        return;
+    }
+    T_CHECK_EQ(dpicore_start(core), 0);
+    client = t_connect_port(dpicore_http_port(core));
+    T_CHECK(client >= 0);
+    if (client < 0) {
+        goto done;
+    }
+    int len = snprintf(buf, sizeof(buf), "CONNECT 127.0.0.1:%u HTTP/1.1\r\n\r\n",
+                       (unsigned)dpi_listener_port(listener));
+    T_CHECK_EQ(t_send_all(client, buf, (size_t)len), 0);
+    T_CHECK(t_read_until(client, buf, sizeof(buf), "\r\n\r\n") > 0);
+    T_CHECK_EQ(poll(&ready, 1, 2000), 1);
+    server = accept(listener, NULL, NULL);
+    T_CHECK(server >= 0);
+    if (server < 0) {
+        goto done;
+    }
+    for (int i = 0; i < 6; i++) {
+        int from = i % 2 ? server : client;
+        ready.fd = i % 2 ? client : server;
+        if (i != 0) {
+            nanosleep(&pause, NULL);
+        }
+        T_CHECK_EQ(t_send_all(from, "x", 1), 0);
+        T_CHECK_EQ(poll(&ready, 1, 1500), 1);
+        if (!(ready.revents & POLLIN) || recv(ready.fd, buf, 1, 0) != 1) {
+            T_CHECK_MSG(0, "idle timer closed an active tunnel");
+            goto done;
+        }
+        T_CHECK_EQ(buf[0], 'x');
+    }
+    ready.fd = client;
+    T_CHECK_EQ(poll(&ready, 1, 200), 0);
+    T_CHECK_EQ(poll(&ready, 1, 2000), 1);
+    T_CHECK_EQ(recv(client, buf, 1, 0), 0);
+    T_CHECK_EQ(dpicore_get_stats(core, &stats), 0);
+    T_CHECK_EQ(stats.timeouts, 1);
+done:
+    if (client >= 0) close(client);
+    if (server >= 0) close(server);
+    close(listener);
+    dpicore_stop(core);
+    dpicore_destroy(core);
+}
+
 int test_http_proxy_suite(void) {
     T_SUITE_BEGIN("http_proxy");
     test_connect();
@@ -1557,6 +1627,7 @@ int test_http_proxy_suite(void) {
     test_partial();
     test_rewrite();
     test_http_listener();
+    test_relay_idle_refresh();
     test_safari_patterns();
     return g_failures;
 }

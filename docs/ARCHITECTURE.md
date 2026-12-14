@@ -115,7 +115,12 @@ Direct/bypass fallback rules, precisely:
   via `EXTRA_DEFS=-DDPI_FORCE_POLL`. All kqueue code sits behind
   `DPI_HAVE_KQUEUE`, never raw `__APPLE__`.
 - `dpi_loop_mod(fd, 0)` disables an fd without unregistering (STAGED state
-  uses this to pause both sides). Loop timeout = next timer deadline
+  uses this to pause both sides). Repeating the installed interest mask
+  skips the wake. Relay traffic refreshes the existing idle timer on the
+  loop thread. A changed deadline moves up or down the heap under
+  `timer_lock` (the live timeout can shrink). No wake is needed because
+  the loop computes its wait after dispatch. Cross-thread timer additions
+  still wake the loop. Loop timeout = next timer deadline
   (capped at 3600000 ms; -1/infinite when no timers). `close()` retries on
   `EINTR`. The engine does not mutate process-wide `SIGPIPE` handling;
   listeners/accepted/upstream sockets use `SO_NOSIGPIPE` where available and

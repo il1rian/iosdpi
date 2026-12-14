@@ -321,6 +321,8 @@ static void mod_task(void *user) {
     struct mod_ctx *c = (struct mod_ctx *)user;
     char b = 'x';
 
+    T_CHECK_EQ(dpi_loop_mod(c->loop, c->fd, DPI_EV_READ), 0);
+    T_CHECK_EQ(dpi_loop_mod(c->loop, c->fd, 0), 0);
     T_CHECK_EQ(dpi_loop_mod(c->loop, c->fd, 0), 0);
     T_CHECK_EQ(write(c->peer_fd, &b, 1), 1);
 }

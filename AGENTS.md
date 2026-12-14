@@ -159,7 +159,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   interruption/session-failure state always reaches the UI.
 - **`io_timeout_ms`**: `uint16_t`, default/max **65535 ms** (0→65535).
   Listener handshake timers are absolute one-shot deadlines from accept;
-  tunnel idle timers refresh on traffic.
+  tunnel idle timers refresh in place on the loop thread under timer_lock.
+  Preserve heap ordering in both directions when live timeouts change.
+  Unchanged fd interest masks need no loop wake.
 - **Event-loop backends**: `DPI_HAVE_KQUEUE` is defined only when
   `__APPLE__ && !DPI_FORCE_POLL`; CI's second Darwin run
   (`EXTRA_DEFS=-DDPI_FORCE_POLL`) genuinely exercises the poll backend on

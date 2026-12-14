@@ -25,7 +25,7 @@ out explicitly.
  |   GET http://127.0.0.1:<pac_port>/proxy.pac  (or "/" )            |
  |   pac.c FindProxyForURL(url, host):                               |
  |     DIRECT  if isPlainHostName / 127.* / localhost /               |
- |             192.168.0.0/16 / 10.0.0.0/8 / *.local /               |
+ |             literal 192.168/16 or 10/8 / *.local /                |
  |             cfg.pac_bypass suffix (dnsDomainIs || ==)             |
  |     else "PROXY 127.0.0.1:<http_port>; DIRECT"  (127 hardcoded)   |
  +------------------------------++------------------------------------+
@@ -199,6 +199,12 @@ Direct/bypass fallback rules, precisely:
   `Content-Type: application/x-ns-proxy-autoconfig`, `Connection: close`,
   `Cache-Control: no-cache`; HEAD sends headers only. Request cap 8192,
   one-shot timer from accept.
+- PAC decisions use only the host string. Calling `isInNet` on a DNS name
+  could block browser proxy selection on system DNS before the configured
+  resolver saw a request. Match 10/8 and 192.168/16 only for four decimal
+  octets in range. Dotted internal names that resolve to LAN IPs need a
+  bypass suffix for DIRECT unless another rule already matches. Otherwise
+  their names can reach the configured resolver, including external DoH.
 - Body (≤8192): `FindProxyForURL` with the fixed DIRECT rules quoted in the
   lifecycle diagram, then for each comma-separated `cfg.pac_bypass` entry
   (trim space/tab, strip one leading `.`, escape `\`/`"`, reject control

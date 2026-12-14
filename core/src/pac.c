@@ -96,13 +96,21 @@ static size_t pac_build_body(const dpi_config_t *cfg, char *body, size_t cap) {
     size_t used = 0;
     const char *p;
 
+    /* isInNet(host, ...) resolves names before the proxy can use its
+     * configured DNS. Match only literal LAN addresses here. */
     if (pac_append(body, cap, &used,
                    "function FindProxyForURL(url, host) {\n"
                    "  if (isPlainHostName(host) || shExpMatch(host, \"127.*\") "
-                   "|| shExpMatch(host, \"localhost\")\n"
-                   "      || isInNet(host, \"192.168.0.0\", \"255.255.0.0\")\n"
-                   "      || isInNet(host, \"10.0.0.0\", \"255.0.0.0\")\n"
-                   "      || shExpMatch(host, \"*.local\")) return \"DIRECT\";\n") != 0) {
+                   "|| host == \"localhost\"\n"
+                   "      || shExpMatch(host, \"*.local\")) return \"DIRECT\";\n"
+                   "  if (/^(10\\.|192\\.168\\.)/.test(host)) {\n"
+                   "    var ip = host.split(\".\");\n"
+                   "    if (ip.length == 4) {\n"
+                   "      var i = 0;\n"
+                   "      while (i < 4 && /^\\d{1,3}$/.test(ip[i]) && +ip[i] <= 255) i++;\n"
+                   "      if (i == 4) return \"DIRECT\";\n"
+                   "    }\n"
+                   "  }\n") != 0) {
         body[0] = '\0';
         return 0;
     }

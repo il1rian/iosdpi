@@ -78,7 +78,7 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
    `lifecycleQueue`, off-main) → `dpicore_create/start` spawns engine thread:
    HTTP 8080 / SOCKS5 10808 / PAC 8081 on `bind_addr`.
 2. iOS fetches PAC; `pac.c` returns `DIRECT` for plain hosts, `127.*`,
-   `localhost`, `10/8`, `192.168/16`, `*.local`, configured bypass suffixes;
+   `localhost`, literal `10/8` and `192.168/16` IPv4 addresses, `*.local`, configured bypass suffixes;
    else `PROXY 127.0.0.1:<http_port>; DIRECT`.
 3. Apps CONNECT (HTTPS) or send `http://` absolute-URI via HTTP listener, or
    SOCKS5 CONNECT. Listener `loop_del`s fd, captures post-header `prebuf`,
@@ -137,6 +137,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   and capture `prebuf`; otherwise freed conn structs get dispatched.
 - **DoH anti-loop**: `DoHResolver` session must keep
   `connectionProxyDictionary = [:]`, else DoH loops through the Wi-Fi proxy.
+- **PAC must not resolve names.** Never call `isInNet` or `dnsResolve`
+  on a hostname. Dotted intranet names outside `*.local` need explicit
+  bypass suffixes for DIRECT. Preserve the numeric LAN checks.
 - **PAC hardcodes loopback**: fallback is `PROXY 127.0.0.1:<http_port>; DIRECT`
   regardless of `bind_addr`. App always binds `127.0.0.1`, forces all listeners
   on; LAN bind is C-API/test-only.

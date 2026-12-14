@@ -115,6 +115,12 @@ The iOS app itself requires macOS with Xcode/XcodeGen, or GitHub Actions.
 4. **Stop / undo.** Tap **Stop** in the app, and/or set Configure Proxy back
    to **Off** in Settings. Repeat step 2 per network.
 
+The PAC script skips DNS lookups. It sends literal 10.x.x.x and 192.168.x.x
+addresses directly. For internal names such as `printer.office.example`,
+add the suffix to PAC bypass before browsing to keep queries off external
+DNS. Plain names and `*.local` already go direct. To refresh an old PAC
+after updating, save the URL with `?v=2` appended.
+
 Optional app features, in the order they appear on the main screen:
 
 - **Strategy**: five presets (`None`, `TLS Record Split`, `TLS + TCP Split`,

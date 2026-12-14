@@ -116,6 +116,12 @@ iOS uygulamasının kendisi, Xcode/XcodeGen'li macOS veya GitHub Actions gerekti
 4. **Durdurun / geri alın.** Uygulamada **Durdur**'a dokunun ve/veya Ayarlar'da
    'Proxy'yi Yapılandır'ı **Kapalı**'ya geri alın. Her ağ için adım 2'yi tekrarlayın.
 
+PAC betiği DNS sorgusu yapmaz. 10.x.x.x ve 192.168.x.x IP adreslerine
+doğrudan bağlanır. `printer.office.example` gibi iç ağ adlarının harici DNS
+sunucularına gönderilmemesi için önce ilgili son eki PAC istisnalarına
+ekleyin. Noktasız adlar ve `*.local` zaten doğrudan bağlanır. Eski PAC
+betiğini yenilemek için URL sonuna `?v=2` ekleyip kaydedin.
+
 Ana ekranda göründükleri sırada isteğe bağlı uygulama özellikleri:
 
 - **Strateji**: beş ön ayar (`None`, `TLS Record Split`, `TLS + TCP Split`,

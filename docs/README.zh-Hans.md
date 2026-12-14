@@ -101,6 +101,11 @@ iOS 应用本身需要 macOS 与 Xcode/XcodeGen，或使用 GitHub Actions。
 4. **停止/撤销。** 点击应用中的**停止**，和/或在设置中将“配置代理”改回**关**。
    对每个网络重复第 2 步。
 
+PAC 脚本不查询 DNS。直接输入 10.x.x.x 或 192.168.x.x 的 IP 地址时会直连。
+使用 `printer.office.example` 等内网域名前，请先将后缀加入 PAC 绕过列表，
+避免将查询发给外部 DNS。无点主机名和 `*.local` 已默认直连。
+更新后如需刷新旧版 PAC，请在 URL 末尾加上 `?v=2` 并保存。
+
 可选应用功能（按主界面出现顺序）：
 
 - **策略**：五个预设（`None`、`TLS Record Split`、`TLS + TCP Split`、

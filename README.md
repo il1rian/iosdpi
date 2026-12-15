@@ -2,7 +2,7 @@
 
 ![iosdpi](docs/iosdpi_banner.svg)
 
-**A local Wi-Fi proxy for iPhone and iPad**
+**DPI circumvention for iPhone and iPad**
 
 **English** · [Русский](docs/README.ru.md) · [Türkçe](docs/README.tr.md) · [简体中文](docs/README.zh-Hans.md)
 
@@ -10,11 +10,17 @@
 
 </div>
 
-When a site won’t open on Wi-Fi, iosdpi changes how the connection starts. It runs on your device, so you don’t need to rent a server or install a certificate.
+iosdpi helps bypass website blocks that use deep packet inspection (DPI). It changes how connections start, right on your device. No remote server or root certificate is required.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" width="31%" alt="Running proxy">
+  <img src="docs/screenshots/settings.png" width="31%" alt="Strategy and DNS settings">
+  <img src="docs/screenshots/tester.png" width="31%" alt="Strategy Tester results">
+</p>
 
 ## Before you install
 
-You need iOS or iPadOS 16 or later and a way to sign the IPA. iosdpi works in Safari and other apps that use the Wi-Fi proxy. It doesn’t cover mobile data or hide your IP address.
+You need iOS or iPadOS 16 or later and a way to install the IPA file. iosdpi works in Safari and other apps that use the Wi-Fi proxy. It doesn’t cover mobile data or hide your IP address.
 
 ## Connect in three steps
 
@@ -39,6 +45,12 @@ You need iOS or iPadOS 16 or later and a way to sign the IPA. iosdpi works in Sa
 
 [Settings and presets](docs/SETTINGS.md) · [Privacy](docs/PRIVACY.md) · [Build and test](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) · [Report an issue](https://github.com/il1rian/iosdpi/issues)
 
+## Similar projects
+
+- [ByeDPI](https://github.com/hufrea/byedpi)
+- [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI)
+- [ByeByeDPI](https://github.com/romanvht/ByeByeDPI)
+
 ---
 
 **Created by [@il1rian](https://github.com/il1rian)**
@@ -46,5 +58,3 @@ You need iOS or iPadOS 16 or later and a way to sign the IPA. iosdpi works in Sa
 I built the iOS app and its C proxy engine from scratch. I didn’t reuse another project’s app or engine code.
 
 [GPL-3.0-only](LICENSE) · [Attribution](NOTICE)
-
-You can use, modify and sell copies under GPLv3. When sharing a covered derivative, keep the attribution, license it under GPLv3 and provide the matching source to recipients.

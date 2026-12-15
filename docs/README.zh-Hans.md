@@ -2,7 +2,7 @@
 
 ![iosdpi](iosdpi_banner.svg)
 
-**在 iPhone 和 iPad 上运行的本地 Wi-Fi 代理**
+**适用于 iPhone 和 iPad 的 DPI 绕过工具**
 
 [English](../README.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · **简体中文**
 
@@ -10,11 +10,17 @@
 
 </div>
 
-如果某个网站在 Wi-Fi 下无法打开，iosdpi 会调整建立连接的方式。代理直接在设备上运行，无需租用服务器或安装证书。
+iosdpi 通过调整设备建立连接的方式，帮助绕过基于深度包检测（DPI）的网站封锁。无需远程服务器或安装根证书。
+
+<p align="center">
+  <img src="screenshots/dashboard.png" width="31%" alt="代理运行状态">
+  <img src="screenshots/settings.png" width="31%" alt="策略和 DNS 设置">
+  <img src="screenshots/tester.png" width="31%" alt="策略测试结果">
+</p>
 
 ## 安装前须知
 
-需要 iOS 或 iPadOS 16 及以上版本，以及可为 IPA 签名的工具。iosdpi 适用于 Safari 和遵循 Wi-Fi 代理设置的应用，不代理蜂窝数据，也不会隐藏你的 IP 地址。
+需要 iOS 或 iPadOS 16 及以上版本，以及可安装 IPA 文件的工具。iosdpi 适用于 Safari 和遵循 Wi-Fi 代理设置的应用，不代理蜂窝数据，也不会隐藏你的 IP 地址。
 
 ## 三步开始使用
 
@@ -39,6 +45,12 @@
 
 [设置与预设](SETTINGS.md) · [隐私](PRIVACY.md) · [构建与测试](BUILDING.md) · [架构](ARCHITECTURE.md) · [性能测试](BENCHMARKS.md) · [报告问题](https://github.com/il1rian/iosdpi/issues)
 
+## 类似项目
+
+- [ByeDPI](https://github.com/hufrea/byedpi)
+- [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI)
+- [ByeByeDPI](https://github.com/romanvht/ByeByeDPI)
+
 ---
 
 **作者 [@il1rian](https://github.com/il1rian)**
@@ -46,5 +58,3 @@
 我从零开发了这款 iOS 应用和它的 C 语言代理引擎，没有复用其他项目的应用或引擎代码。
 
 [GPL-3.0-only](../LICENSE) · [署名](../NOTICE)
-
-GPLv3 允许使用、修改和销售副本。分发受此许可证约束的衍生作品时，请保留作者署名，按 GPLv3 授权，并向接收者提供对应的源代码。

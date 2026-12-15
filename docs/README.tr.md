@@ -2,7 +2,7 @@
 
 ![iosdpi](iosdpi_banner.svg)
 
-**iPhone ve iPad için yerel Wi-Fi proxy’si**
+**iPhone ve iPad için DPI engellerini aşma aracı**
 
 [English](../README.md) · [Русский](README.ru.md) · **Türkçe** · [简体中文](README.zh-Hans.md)
 
@@ -10,11 +10,17 @@
 
 </div>
 
-Bir site Wi-Fi üzerinden açılmadığında iosdpi bağlantının başlangıcını değiştirir. Cihazınızda çalışır. Sunucu kiralamanız veya sertifika yüklemeniz gerekmez.
+iosdpi, derin paket incelemesi (DPI) ile uygulanan site engellerini aşmaya yardımcı olur. Bağlantının başlangıcını doğrudan cihazınızda değiştirir. Uzak sunucu veya kök sertifika gerekmez.
+
+<p align="center">
+  <img src="screenshots/dashboard.png" width="31%" alt="Çalışan proxy">
+  <img src="screenshots/settings.png" width="31%" alt="Strateji ve DNS ayarları">
+  <img src="screenshots/tester.png" width="31%" alt="Strateji testi sonuçları">
+</p>
 
 ## Kurulumdan önce
 
-iOS veya iPadOS 16 ya da daha yeni bir sürüm ve IPA’yı imzalayacak bir araç gerekir. iosdpi, Safari’de ve Wi-Fi proxy’sini kullanan uygulamalarda çalışır. Hücresel veriyi kapsamaz ve IP adresinizi gizlemez.
+iOS veya iPadOS 16 ya da daha yeni bir sürüm ve IPA dosyasını yükleyecek bir araç gerekir. iosdpi, Safari’de ve Wi-Fi proxy’sini kullanan uygulamalarda çalışır. Hücresel veriyi kapsamaz ve IP adresinizi gizlemez.
 
 ## Üç adımda bağlanın
 
@@ -39,6 +45,12 @@ iOS veya iPadOS 16 ya da daha yeni bir sürüm ve IPA’yı imzalayacak bir ara�
 
 [Ayarlar ve ön ayarlar](SETTINGS.md) · [Gizlilik](PRIVACY.md) · [Derleme ve test](BUILDING.md) · [Mimari](ARCHITECTURE.md) · [Performans ölçümleri](BENCHMARKS.md) · [Sorun bildir](https://github.com/il1rian/iosdpi/issues)
 
+## Benzer projeler
+
+- [ByeDPI](https://github.com/hufrea/byedpi)
+- [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI)
+- [ByeByeDPI](https://github.com/romanvht/ByeByeDPI)
+
 ---
 
 **Geliştirici [@il1rian](https://github.com/il1rian)**
@@ -46,5 +58,3 @@ iOS veya iPadOS 16 ya da daha yeni bir sürüm ve IPA’yı imzalayacak bir ara�
 iOS uygulamasını ve C ile yazılan proxy motorunu sıfırdan geliştirdim. Başka projelerin uygulama veya motor kodunu kullanmadım.
 
 [GPL-3.0-only](../LICENSE) · [Atıf](../NOTICE)
-
-GPLv3 kapsamında kopyaları kullanabilir, değiştirebilir ve satabilirsiniz. Türev bir çalışmayı dağıtırken yazar bilgisini koruyun, GPLv3 ile lisanslayın ve alıcılara ilgili kaynak kodunu sağlayın.

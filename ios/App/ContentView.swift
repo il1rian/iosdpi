@@ -34,9 +34,25 @@ struct ContentView: View {
             .navigationTitle("iosdpi")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: diagnosticsText) {
-                        Image(systemName: "square.and.arrow.up")
-                            .accessibilityLabel("Share diagnostics")
+                    Menu {
+                        Button {
+                            showingSetupGuide = true
+                        } label: {
+                            Label("Setup Guide", systemImage: "book")
+                        }
+                        Link(destination: URL(string: "https://github.com/il1rian/iosdpi/releases")!) {
+                            Label("Releases", systemImage: "arrow.down.circle")
+                        }
+                        Link(destination: URL(string: "https://github.com/il1rian/iosdpi/issues")!) {
+                            Label("Report an issue", systemImage: "ladybug")
+                        }
+                        Divider()
+                        Link(destination: URL(string: "https://github.com/il1rian")!) {
+                            Label("Developer on GitHub", systemImage: "person.crop.circle")
+                        }
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .accessibilityLabel("Help and links")
                     }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
@@ -439,7 +455,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Toast & diagnostics
+    // MARK: - Toast
 
     @ViewBuilder
     private var toastOverlay: some View {
@@ -466,30 +482,6 @@ struct ContentView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { toastText = nil }
             }
         }
-    }
-
-    private var diagnosticsText: String {
-        var lines = [
-            String(localized: "iosdpi diagnostics"),
-            String(localized: "Version: \(model.versionText)"),
-            String(localized: "Status: \(model.statusText)"),
-            String(localized: "Preset: \(model.selectedPreset.displayName)"),
-            String(localized: "DNS: \(model.dnsSummaryText)"),
-            String(localized: "Ports: HTTP \(model.httpPort), SOCKS5 \(model.socksPort), PAC \(model.pacPort)"),
-            "",
-            String(localized: "Stats:")
-        ]
-        for item in primaryStats + secondaryStats {
-            lines.append("  \(item.title): \(item.value)")
-        }
-        let recentLogs = model.logStore.joinedText
-            .split(separator: "\n")
-            .suffix(50)
-            .joined(separator: "\n")
-        if !recentLogs.isEmpty {
-            lines += ["", String(localized: "Recent log:"), recentLogs]
-        }
-        return lines.joined(separator: "\n")
     }
 
     private static let byteFormatter: ByteCountFormatter = {

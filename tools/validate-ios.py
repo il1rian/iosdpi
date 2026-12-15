@@ -472,7 +472,19 @@ except Exception as exc:  # noqa: BLE001 - validator should report, not crash
     strings = {}
     fail(f"Localizable.xcstrings is valid JSON ({exc})")
 
-for catalog_key in [*c_preset_names, "TLS record split", "TCP split",
+release = project["settings"]["base"]
+version = release["MARKETING_VERSION"]
+build = release["CURRENT_PROJECT_VERSION"]
+require(f'return "{version}";' in engine_text and f'?? "{version}"' in appmodel
+        and f'?? "{build}"' in appmodel, "Core version and Swift fallbacks match XcodeGen")
+help_keys = ["Help and links", "Releases", "Report an issue", "Developer on GitHub"]
+require(all(f'"{key}"' in contentview for key in help_keys)
+        and "questionmark.circle" in contentview and "diagnosticsText" not in contentview,
+        "Toolbar provides help without sharing recent logs")
+for path in ("", "/iosdpi/releases", "/iosdpi/issues"):
+    require(f'"https://github.com/il1rian{path}"' in contentview, f"GitHub destination {path or 'profile'}")
+
+for catalog_key in [*help_keys, *c_preset_names, "TLS record split", "TCP split",
                     "TTL disorder", "On", "Off", "Custom (invalid)"]:
     entry = strings.get(catalog_key, {})
     locs = entry.get("localizations", {})

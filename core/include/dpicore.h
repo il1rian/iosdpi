@@ -46,7 +46,7 @@ int dpi_config_apply_preset(dpi_config_t *cfg, dpi_preset_t preset);
 /* Human-readable preset name ("TLS Record Split", ...). Never NULL. */
 const char *dpi_preset_name(dpi_preset_t preset);
 
-/* "1.0.0" */
+/* "1.0.1" */
 const char *dpi_version_string(void);
 
 /*

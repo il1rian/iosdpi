@@ -65,10 +65,6 @@ final class LogStore: ObservableObject {
         currentGeneration = newGeneration
         entries.removeAll(keepingCapacity: false)
     }
-
-    var joinedText: String {
-        entries.map(\.formattedLine).joined(separator: "\n")
-    }
 }
 
 /// Observable application state. All mutation happens on the main thread;
@@ -394,8 +390,8 @@ final class AppModel: ObservableObject {
 
     var versionText: String {
         let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        let build = info?["CFBundleVersion"] as? String ?? "1"
+        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0.1"
+        let build = info?["CFBundleVersion"] as? String ?? "2"
         return "v\(version) (\(build))"
     }
 

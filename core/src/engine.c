@@ -1127,7 +1127,7 @@ const char *dpi_preset_name(dpi_preset_t preset) {
 }
 
 const char *dpi_version_string(void) {
-    return "1.0.0";
+    return "1.0.1";
 }
 
 /* ================================================================== */

@@ -23,7 +23,8 @@ low-TTL decoy + fast-retransmit tail, HTTP Host mixing, optional `MSG_OOB`),
 then relays both directions untouched. The SwiftUI app (`ios/`, iOS 16+, no
 entitlements/NetworkExtension/VPN) owns lifecycle, presets/custom tuning, DNS
 selection, logs/stats, a preset tester, config export/import, and opt-in
-silent-audio keep-alive. Use is via Wi-Fi **Configure Proxy → Automatic** →
+silent-audio keep-alive. Wi-Fi setup recommends **Configure Proxy → Manual**
+(server `127.0.0.1`, live HTTP port, authentication off). Automatic uses the
 PAC URL (`http://127.0.0.1:8081/proxy.pac` default). Apps ignoring the system
 proxy and all cellular traffic bypass it entirely.
 
@@ -56,14 +57,14 @@ ios/App/ContentView.swift      Main Form: status/ports/stats/strategy/DNS/keep-a
 ios/App/CustomTuningView.swift Draft tuning editor + share/import; Save -> commitCustomTuning (restart)
 ios/App/ConfigExport.swift     ShareableConfig: iosdpi:// links + JSON, resilient decode, strict validate
 ios/App/StrategyTester.swift   Sequential preset tester via live update + URLSession through HTTP proxy; TesterRegionList (TR/RU/CN x12: 2 controls + 10 blocked)
-ios/App/SetupGuideView.swift   Wi-Fi steps (Configure Proxy -> Automatic -> PAC URL) + copyable values
+ios/App/SetupGuideView.swift   Manual Wi-Fi setup first, optional Automatic PAC, copyable values
 ios/App/BackgroundKeepAlive.swift  Silent AVAudioPlayerNode loop (.playback/.mixWithOthers)
 ios/App/LogConsoleView.swift   Monospace log viewer (copy/clear/autoscroll)
 ios/App/LiquidGlassStyle.swift Haptics, onChangeCompat, CopyableValueRow, FloatingControlBar (glass iOS26+)
 docs/README.*.md               README translations mirroring root README.md (en/ru/zh-Hans/tr); keep in sync; docs/iosdpi_banner.svg = README banner
 .github/workflows/ios-build.yml macos-15 ASan + swiftc config tests; xcode-27 xcodegen unsigned IPA (30d artifact)
 tools/qa-all.sh                Gate: contracts, LF, mock compile, ASan, release, validate-ios.py
-tools/validate-ios.py          Static iOS/project/workflow/bridge checks (130; PyYAML; never compiles Swift)
+tools/validate-ios.py          Static iOS/project/workflow/bridge checks (133; PyYAML; never compiles Swift)
 tools/check-contracts.sh, check-lf.sh, check-syntax.sh, env-check.sh  Header/LF/syntax/toolchain checks
 tools/proxy_standalone.c       Manual Linux runner for the core (build it yourself; the binary is gitignored)
 tools/benchmark.py            Linux curl + Playwright Turkey A/B harness; --pac browser timing, --check-pac offline routes
@@ -77,7 +78,8 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
 1. **Start** → `AppModel.buildConfig()` → `CoreBridge.startAsync` (serial
    `lifecycleQueue`, off-main) → `dpicore_create/start` spawns engine thread:
    HTTP 8080 / SOCKS5 10808 / PAC 8081 on `bind_addr`.
-2. iOS fetches PAC; `pac.c` returns `DIRECT` for plain hosts, `127.*`,
+2. Manual connects directly to the HTTP listener. Only Automatic fetches PAC.
+   `pac.c` returns `DIRECT` for plain hosts, `127.*`,
    `localhost`, literal `10/8` and `192.168/16` IPv4 addresses, `*.local`, configured bypass suffixes;
    else `PROXY 127.0.0.1:<http_port>; DIRECT`.
 3. Apps CONNECT (HTTPS) or send `http://` absolute-URI via HTTP listener, or

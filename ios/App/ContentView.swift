@@ -175,13 +175,14 @@ struct ContentView: View {
 
     private var portsSection: some View {
         Section {
+            CopyableValueRow(title: String(localized: "Server"), value: "127.0.0.1", copiedTitle: $copiedTitle)
+            CopyableValueRow(title: String(localized: "HTTP port"), value: "\(model.httpPort)", copiedTitle: $copiedTitle)
             CopyableValueRow(
                 title: String(localized: "PAC URL"),
                 value: model.pacURL,
                 subtitle: "PAC port \(model.pacPort)",
                 copiedTitle: $copiedTitle
             )
-            CopyableValueRow(title: String(localized: "HTTP proxy"), value: "\(model.httpPort)", copiedTitle: $copiedTitle)
             CopyableValueRow(title: String(localized: "SOCKS5"), value: "\(model.socksPort)", copiedTitle: $copiedTitle)
         } header: {
             Text("Ports")

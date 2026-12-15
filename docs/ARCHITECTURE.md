@@ -83,6 +83,9 @@ out explicitly.
 
 Direct/bypass fallback rules, precisely:
 
+- **Manual Wi-Fi proxy** connects to `127.0.0.1:<http_port>` without
+  authentication. It skips PAC evaluation, its bypass rules and its
+  DIRECT fallback. Turn the proxy off before stopping the engine.
 - **PAC level**: `DIRECT` hosts above never touch the proxy at all. All other
   hosts get `PROXY 127.0.0.1:<http_port>; DIRECT` — if the proxy is
   unreachable, iOS falls back to a direct connection (which DPI may block,
@@ -586,9 +589,10 @@ dns_server empty, cache 300 s, pac_bypass empty.
   `LiquidGlassStyle` uses `.glass`/`.glassProminent` + `GlassEffectContainer`
   only under `#available(iOS 26.0,*)`, `.ultraThinMaterial`/bordered fallbacks
   below; `onChangeCompat` bridges the iOS 17 `onChange` signature.
-  `SetupGuideView` lists copyable values (PAC URL, server 127.0.0.1, ports)
-  and troubleshooting disclosures; its steps are: start the engine, open the
-  Wi-Fi network's (i) page, Configure Proxy → Automatic → PAC URL, then verify.
+  `SetupGuideView` recommends Manual with the loopback server and current
+  HTTP port. Automatic with the PAC URL is optional for bypass rules.
+  The app cannot change the Wi-Fi configuration. The tester explicitly
+  selects the HTTP proxy independently of the Wi-Fi mode.
 
 ## Memory, Concurrency & Error Handling Across C/Swift
 

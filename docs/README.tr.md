@@ -31,8 +31,8 @@ aracı değişmezleri [`AGENTS.md`](../AGENTS.md) içinde yer alır.
 1. Uygulamada **Başlat**'a dokunursunuz. Yerleşik C motoru, `127.0.0.1` üzerinde üç
    dinleyici soketini bağlar: HTTP proxy (varsayılan `8080`), SOCKS5 (varsayılan
    `10808`) ve bir PAC sunucusu (varsayılan `8081`).
-2. Wi-Fi'yi PAC URL'sine yönlendirirsiniz (aşağıda). iOS sistem proxy'sine uyan
-   uygulamalar artık bağlantılarını `127.0.0.1:<HTTP port>` üzerinden gönderir.
+2. Wi-Fi proxy ayarını Elle seçtiğinizde sistem proxy’sini kullanan uygulamalar
+   `127.0.0.1:<HTTP port>` adresine bağlanır. Otomatik ayarda PAC betiği kullanılır.
 3. Her bağlantı için motor, ana makine adını çözer (sistem DNS'i, özel bir UDP DNS
    sunucusu veya DNS-over-HTTPS), hedefe kendi TCP bağlantısını açar, istemcinin
    ilk yükünü kısaca bekler, etkin stratejiyi yalnızca o ilk yüke uygular ve
@@ -94,33 +94,22 @@ iOS uygulamasının kendisi, Xcode/XcodeGen'li macOS veya GitHub Actions gerekti
 
 ## iOS'ta Kullanım
 
-1. **Motoru uygulamada başlatın.** iosdpi'yi açın ve yüzen alt çubuktaki
-   **Başlat**'a dokunun. Durum **Çalışıyor** gösterene kadar bekleyin. (Ana ekranda
-   gösterilen portlar ve PAC URL'si — varsayılanlar HTTP `8080`, SOCKS5 `10808`,
-   PAC `8081` — aşağıda kullanılacak değerlerdir; PAC URL'sini uygulamadan kopyalayın.)
-2. **Wi-Fi proxy'sini yapılandırın.** **Ayarlar → Wi-Fi**'yi açın, ağınızın yanındaki
-   mavi **(i)**'ye dokunun, ardından **'Proxy'yi Yapılandır → Otomatik**'i seçin ve
-   adım 1'deki PAC URL'sini yapıştırın (varsayılan:
-   `http://127.0.0.1:8081/proxy.pac`). Proxy ayarını açın (gösteren iOS sürümlerinde
-   **Bitti/Kaydet**).
-   - Proxy etkinken gezinirken motor çalışıyor olmalıdır; durdurulursa proxy'ye
-     uyan uygulamalar bağlanamaz (PAC betiği `DIRECT`'e döner, ancak doğrudan
-     bağlantı DPI'ın engelleyebileceği şeyin ta kendisidir). Önce motoru başlatın,
-     sonra proxy'yi etkinleştirin.
-   - Aynı PAC URL'si kullandığınız her Wi-Fi ağı için yeniden girilmelidir.
-3. **Doğrulayın.** Safari'de `https://example.com` adresini açın. Yüklenirse trafik
-   akıyor demektir. Ardından, ön ayarları URL'lerinize karşı karşılaştırmak için
-   uygulama içi **Strateji Test Edici**'yi (alt çubuk **Test**) kullanın —
-   önceden hazırlanmış Türkiye / Rusya / Çin URL listelerini (2 kontrol
-   sitesi + 10 yaygın engelli site) yükleyebilir.
-4. **Durdurun / geri alın.** Uygulamada **Durdur**'a dokunun ve/veya Ayarlar'da
-   'Proxy'yi Yapılandır'ı **Kapalı**'ya geri alın. Her ağ için adım 2'yi tekrarlayın.
+1. iosdpi’de **Başlat**’a dokunun. Safari için arka planda çalışmayı açın
+   ve etkin olduğunu doğrulayın. Uygulama her açıldığında bu ayar sıfırlanır.
+2. **Ayarlar → Wi-Fi → (i) → Proxy’yi Yapılandır → Elle** yolunu izleyin.
+   Sunucu olarak `127.0.0.1` ve iosdpi’de gösterilen **HTTP portunu** (varsayılan
+   `8080`) girin. Kimlik doğrulamayı kapalı bırakıp kaydedin. Her ağ için tekrarlayın.
+3. Safari’de bir site açıp iosdpi bağlantı sayacını kontrol edin. Strateji testi
+   doğrudan HTTP proxy’sini kullanır. Test başarılıyken Safari otomatik ayarda
+   takılırsa aynı ön ayarla elle yapılandırmayı deneyin.
+4. iosdpi’yi durdurmadan önce **Proxy’yi Yapılandır → Kapalı** seçeneğini seçin.
+   Elle ayarda PAC istisnaları ve DIRECT yedeği yoktur.
 
-PAC betiği DNS sorgusu yapmaz. 10.x.x.x ve 192.168.x.x IP adreslerine
-doğrudan bağlanır. `printer.office.example` gibi iç ağ adlarının harici DNS
-sunucularına gönderilmemesi için önce ilgili son eki PAC istisnalarına
-ekleyin. Noktasız adlar ve `*.local` zaten doğrudan bağlanır. Eski PAC
-betiğini yenilemek için URL sonuna `?v=2` ekleyip kaydedin.
+**İsteğe bağlı otomatik ayar.** PAC istisnaları için Otomatik’i seçip uygulamadaki
+PAC URL’sini yapıştırın (varsayılan `http://127.0.0.1:8081/proxy.pac`).
+Noktasız adlar, `*.local` ve 10.x.x.x ile 192.168.x.x IP adresleri doğrudan
+bağlanır. İç ağ adlarının harici DNS sunucularına gönderilmemesi için önce
+ilgili alan adı son eklerini istisnalara ekleyin.
 
 Ana ekranda göründükleri sırada isteğe bağlı uygulama özellikleri:
 

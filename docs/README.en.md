@@ -31,8 +31,8 @@ contributor/agent invariants in [`AGENTS.md`](../AGENTS.md).
 1. You tap **Start** in the app. The built-in C engine binds three listener
    sockets on `127.0.0.1`: HTTP proxy (default `8080`), SOCKS5 (default
    `10808`), and a PAC server (default `8081`).
-2. You point Wi-Fi at the PAC URL (below). Apps that honor the iOS system
-   proxy now send their connections through `127.0.0.1:<HTTP port>`.
+2. Select Manual in Wi-Fi proxy settings to send traffic from apps that
+   honor the proxy to `127.0.0.1:<HTTP port>`. Automatic uses a PAC script.
 3. For each connection the engine resolves the hostname (system DNS, a
    custom UDP DNS server, or DNS-over-HTTPS), opens its own TCP connection
    to the destination, waits briefly for the client's first payload, applies
@@ -94,32 +94,22 @@ The iOS app itself requires macOS with Xcode/XcodeGen, or GitHub Actions.
 
 ## Usage on iOS
 
-1. **Start the engine in the app.** Open iosdpi and tap **Start** in the
-   floating bottom bar. Wait for the status to show **Running**. (The ports
-   and PAC URL shown on the main screen — defaults HTTP `8080`, SOCKS5
-   `10808`, PAC `8081` — are the values to use below; copy the PAC URL from
-   the app.)
-2. **Configure the Wi-Fi proxy.** Open **Settings → Wi-Fi**, tap the blue
-   **(i)** next to your network, then **Configure Proxy → Automatic**, and
-   paste the PAC URL from step 1 (default: `http://127.0.0.1:8081/proxy.pac`).
-   Turn the proxy setting on (**Done/Save** on iOS versions that show it).
-   - The engine must be running while you browse with the proxy enabled; if
-     it is stopped, proxy-honoring apps will fail to connect (the PAC script
-     falls back to `DIRECT`, but a direct connection is exactly what DPI may
-     block). Start the engine first, then enable the proxy.
-   - The same PAC URL must be re-entered for each Wi-Fi network you use.
-3. **Verify.** Open `https://example.com` in Safari. If it loads, traffic is
-   flowing. Then use the in-app **Strategy Tester** (bottom bar **Test**) to
-   compare presets against your URLs — it can load preset Turkey / Russia /
-   China URL lists (2 control sites + 10 widely blocked sites each).
-4. **Stop / undo.** Tap **Stop** in the app, and/or set Configure Proxy back
-   to **Off** in Settings. Repeat step 2 per network.
+1. Tap **Start** in iosdpi. For Safari, enable **Background keep-alive**
+   and check that it is active. This setting resets on launch.
+2. In **Settings → Wi-Fi → (i) → Configure Proxy**, choose **Manual**.
+   Enter server `127.0.0.1` and the **HTTP port** shown in iosdpi (default
+   `8080`). Leave **Authentication** off and save. Repeat for each network.
+3. Open a site in Safari and check the connection counter in iosdpi.
+   The Strategy Tester uses the HTTP proxy directly. If it passes while
+   Safari stalls on Automatic, try Manual with the same preset.
+4. Set **Configure Proxy → Off** before stopping iosdpi. Manual has no
+   PAC bypass rules or DIRECT fallback.
 
-The PAC script skips DNS lookups. It sends literal 10.x.x.x and 192.168.x.x
-addresses directly. For internal names such as `printer.office.example`,
-add the suffix to PAC bypass before browsing to keep queries off external
-DNS. Plain names and `*.local` already go direct. To refresh an old PAC
-after updating, save the URL with `?v=2` appended.
+**Optional Automatic setup.** For PAC bypass rules, choose Automatic and
+paste the PAC URL shown in the app (default `http://127.0.0.1:8081/proxy.pac`).
+Plain names, `*.local` and literal 10.x.x.x and 192.168.x.x addresses go
+direct. Add private domain suffixes to the bypass list before browsing
+to avoid sending those names to external DNS.
 
 Optional app features, in the order they appear on the main screen:
 

@@ -12,19 +12,29 @@ struct SetupGuideView: View {
             Section {
                 StepRow(number: 1, text: String(localized: "Start the engine in iosdpi (tap Start) and leave it running."))
                 StepRow(number: 2, text: String(localized: "Open Settings, tap Wi-Fi, then tap the blue (i) next to your network."))
-                StepRow(number: 3, text: String(localized: "Tap Configure Proxy, choose Automatic, and enter the PAC URL below."))
+                StepRow(number: 3, text: String(localized: "Tap Configure Proxy → Manual. Enter the server and HTTP port below, leave Authentication off, then tap Save."))
                 StepRow(number: 4, text: String(localized: "Keep iosdpi in the foreground, or turn on Background keep-alive."))
                 StepRow(number: 5, text: String(localized: "Open https://example.com to verify, then run the in-app Strategy Tester."))
             } header: {
                 Text("Wi-Fi proxy setup")
             } footer: {
-                Text("The engine must be running before you enable the proxy. If the proxy is enabled while the engine is stopped, Safari will show a connection error.")
+                Text("Manual skips PAC bypass rules. Before stopping iosdpi, set Configure Proxy to Off to keep browsing.")
             }
 
-            Section("Values to copy") {
-                CopyableValueRow(title: "PAC URL", value: model.pacURL, copiedTitle: $copiedTitle)
+            Section("Manual proxy") {
                 CopyableValueRow(title: String(localized: "Server"), value: "127.0.0.1", copiedTitle: $copiedTitle)
                 CopyableValueRow(title: String(localized: "HTTP port"), value: "\(model.httpPort)", copiedTitle: $copiedTitle)
+            }
+
+            Section {
+                CopyableValueRow(title: String(localized: "PAC URL"), value: model.pacURL, copiedTitle: $copiedTitle)
+            } header: {
+                Text("Automatic proxy (optional)")
+            } footer: {
+                Text("For PAC bypass rules, choose Automatic and paste this URL.")
+            }
+
+            Section {
                 CopyableValueRow(title: String(localized: "SOCKS5 port"), value: "\(model.socksPort)", copiedTitle: $copiedTitle)
             }
 
@@ -35,7 +45,7 @@ struct SetupGuideView: View {
             } header: {
                 Text("Verify")
             } footer: {
-                Text("A successful load means HTTP/HTTPS traffic is flowing through the local proxy. Then use Strategy Tester to compare presets.")
+                Text("If Strategy Tester passes but Safari stalls on Automatic, try Manual with the same preset.")
             }
 
             Section("Troubleshooting") {

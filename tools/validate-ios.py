@@ -464,6 +464,19 @@ for catalog_key in [*c_preset_names, "TLS record split", "TCP split",
     )
     require(bool(ok_preset), f"catalog has '{catalog_key}' in en/ru/zh-Hans/tr")
 
+guide = (IOS / "App" / "SetupGuideView.swift").read_text(encoding="utf-8")
+manual = guide.partition('Section("Manual proxy")')[2].partition("Section {")[0]
+require('value: "127.0.0.1"' in manual and r'value: "\(model.httpPort)"' in manual
+        and "model.pacURL" not in manual and "model.socksPort" not in manual,
+        "Manual Wi-Fi setup uses loopback and the live HTTP port only")
+require("Configure Proxy → Manual" in guide and "Authentication off" in guide
+        and "model.pacURL" in guide and guide.index("Configure Proxy → Manual") < guide.index("model.pacURL"),
+        "Guide presents Manual before optional PAC setup")
+guide_keys = re.findall(r'(?:String\(localized: |Text\(|Section\(|DisclosureGroup\(|Label\()"([^"]+)"', guide)
+missing = [(key, language) for key in guide_keys if key != r"\(number)" for language in ("en", "ru", "zh-Hans", "tr")
+           if not strings.get(key, {}).get("localizations", {}).get(language, {}).get("stringUnit", {}).get("value")]
+require(bool(guide_keys) and not missing, f"Guide translations are complete (missing {missing})")
+
 # Workflow guards: PR trigger present, swiftc config tests run, no soft-fail.
 workflow_text = (ROOT / ".github" / "workflows" / "ios-build.yml").read_text(encoding="utf-8")
 require("pull_request" in workflow_text, "workflow runs on pull_request")

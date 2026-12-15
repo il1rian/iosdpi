@@ -5,6 +5,14 @@ Deep technical reference. Companion docs: `AGENTS.md` (agent invariants),
 is verified against the source at audit time; uncertain/dead areas are called
 out explicitly.
 
+## App icon
+
+XcodeGen 2.45.1+ includes `ios/App/AppIcon.icon` through the target's `App`
+source directory. Xcode 26+ compiles it as `AppIcon` for the iOS 16+ target.
+Keep the name unique across asset catalogs. Edit the 1024-square orbit and
+streak SVGs in `Assets/` and their fills in Icon Composer. The mono appearance
+drives clear and tinted variants. Preview both on light and dark wallpapers.
+
 ## End-to-End Request Lifecycle
 
 ```

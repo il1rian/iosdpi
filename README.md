@@ -49,9 +49,8 @@ Verified from the project configuration (`ios/project.yml`, CI workflow):
 
 - **iOS 16.0+** deployment target; iPhone and iPad; Swift 5.9 language mode;
   C11 engine compiled directly into the app target.
-- **Xcode + XcodeGen on macOS** to build locally (the `.xcodeproj` is
-  generated, not checked in). CI builds with Xcode 27; no exact local Xcode
-  version is pinned by the repo.
+- **Xcode 26+ and XcodeGen 2.45.1+ on macOS** for the layered app icon.
+  Generate the `.xcodeproj` locally. CI uses Xcode 27.
 - **No paid developer account or entitlements are required.** The app target
   is deliberately configured unsigned (`CODE_SIGNING_ALLOWED=NO`) so it can
   be sideloaded with a free Apple ID (e.g. Sideloadly / AltStore / SideStore);

@@ -5,7 +5,7 @@
 - **C core**: Linux or macOS with `clang`, `make`, and `python3` (plus
   `openssl` for the integration tests). Linux uses the `poll` backend;
   macOS uses kqueue. Build/test with `make -C core test|asan|clean`.
-- **iOS app**: macOS with Xcode and XcodeGen (`cd ios && xcodegen generate`),
+- **iOS app**: macOS with Xcode 26+ and XcodeGen 2.45.1+ (`cd ios && xcodegen generate`),
   or GitHub Actions (`.github/workflows/ios-build.yml`: `macos-15` core
   tests, `xcode-27` IPA build). Without Xcode, only the static checks are
   available (`tools/validate-ios.py`, `tools/qa-all.sh`).
@@ -49,6 +49,7 @@ ios/project.yml                XcodeGen: target+scheme iosdpi, com.iosdpi.app, i
 ios/Info.plist                 Standalone plist; UIBackgroundModes=[audio]; ATS local-only
 ios/Bridging/iosdpi-Bridging-Header.h   One line: #import "dpicore.h" (no modulemap)
 ios/App/iosdpiApp.swift        @main; owns AppModel; forwards scenePhase
+ios/App/AppIcon.icon           Icon Composer package, two transparent SVG layers. Keep AppIcon unique.
 ios/App/Localizable.xcstrings  String catalog (en source; ru/zh-Hans/tr translations, plural variations for counted strings)
 ios/App/AppModel.swift         @MainActor state: persistence, presets, live config, polling, tester
 ios/App/CoreBridge.swift       Only C facade: lifecycle queue, log trampoline/ring, DoH trampoline, string helpers
@@ -64,11 +65,11 @@ ios/App/LiquidGlassStyle.swift Haptics, onChangeCompat, CopyableValueRow, Floati
 docs/README.*.md               README translations mirroring root README.md (en/ru/zh-Hans/tr); keep in sync; docs/iosdpi_banner.svg = README banner
 .github/workflows/ios-build.yml macos-15 ASan + swiftc config tests; xcode-27 xcodegen unsigned IPA (30d artifact)
 tools/qa-all.sh                Gate: contracts, LF, mock compile, ASan, release, validate-ios.py
-tools/validate-ios.py          Static iOS/project/workflow/bridge checks (133; PyYAML; never compiles Swift)
+tools/validate-ios.py          Static iOS/project/icon/workflow/bridge checks (PyYAML, never compiles Swift)
 tools/check-contracts.sh, check-lf.sh, check-syntax.sh, env-check.sh  Header/LF/syntax/toolchain checks
 tools/proxy_standalone.c       Manual Linux runner for the core (build it yourself; the binary is gitignored)
 tools/benchmark.py            Linux curl + Playwright Turkey A/B harness; --pac browser timing, --check-pac offline routes
-tools/make-icon.py             Regenerates AppIcon-1024.png; tools/config-export-tests/main.swift = swiftc config tests
+tools/config-export-tests/main.swift  swiftc config tests
 ```
 
 ## System Overview & Data Flow

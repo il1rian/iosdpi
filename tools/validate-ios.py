@@ -16,6 +16,7 @@ import json
 import plistlib
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -208,7 +209,6 @@ print("\n[3] Asset catalogs")
 
 for relative in (
     "App/Assets.xcassets/Contents.json",
-    "App/Assets.xcassets/AppIcon.appiconset/Contents.json",
     "App/Assets.xcassets/AccentColor.colorset/Contents.json",
 ):
     path = IOS / relative
@@ -220,6 +220,24 @@ for relative in (
         ok(f"valid JSON: {relative}")
     except Exception as exc:  # noqa: BLE001
         fail(f"invalid JSON in {relative}: {exc}")
+
+icon = IOS / "App/AppIcon.icon"
+require(base.get("ASSETCATALOG_COMPILER_APPICON_NAME") == icon.stem,
+        "app icon setting matches the Icon Composer package")
+require(not (IOS / "App/Assets.xcassets/AppIcon.appiconset").is_dir(),
+        "no duplicate AppIcon in the asset catalog")
+try:
+    document = json.loads((icon / "icon.json").read_text(encoding="utf-8"))
+    layers = [layer for group in document["groups"] for layer in group["layers"]]
+    require(len(layers) >= 2, "icon has separate orbit and streak layers")
+    for layer in layers:
+        asset = icon / "Assets" / layer["image-name"]
+        svg = ET.parse(asset).getroot()
+        require(svg.tag == "{http://www.w3.org/2000/svg}svg"
+                and svg.get("viewBox") == "0 0 1024 1024",
+                f"1024-square SVG layer: {asset.name}")
+except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
+    fail(f"invalid Icon Composer package: {exc}")
 
 # ---------------------------------------------------------------------------
 # 4. Workflow

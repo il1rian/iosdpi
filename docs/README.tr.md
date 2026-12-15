@@ -48,9 +48,8 @@ Proje yapılandırmasından doğrulanmıştır (`ios/project.yml`, CI iş akış
 
 - **iOS 16.0+** dağıtım hedefi; iPhone ve iPad; Swift 5.9 dil modu; uygulama
   hedefine doğrudan derlenen C11 motoru.
-- Yerel derleme için **macOS'ta Xcode + XcodeGen** gerekir (`.xcodeproj` üretilir,
-  depoda tutulmaz). CI, Xcode 27 ile derler; depoda kesin bir yerel Xcode sürümü
-  sabitlenmemiştir.
+- Katmanlı uygulama simgesi için **macOS'ta Xcode 26+ ve XcodeGen 2.45.1+** gerekir.
+  `.xcodeproj` yerel olarak oluşturulur. CI, Xcode 27 kullanır.
 - **Ücretli geliştirici hesabı veya entitlement gerekmez.** Uygulama hedefi,
   ücretsiz bir Apple ID ile yandan yüklenebilmesi (ör. Sideloadly / AltStore /
   SideStore) için bilerek imzasız (`CODE_SIGNING_ALLOWED=NO`) yapılandırılmıştır;

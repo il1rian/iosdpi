@@ -43,8 +43,8 @@
 
 - **iOS 16.0+** 部署目标；支持 iPhone 和 iPad；Swift 5.9 语言模式；直接编译进
   应用目标的 C11 引擎。
-- **在 macOS 上使用 Xcode + XcodeGen** 本地构建（`.xcodeproj` 是生成出来的，
-  不纳入仓库）。CI 使用 Xcode 27 构建；仓库未固定确切的本地 Xcode 版本。
+- 构建分层应用图标需要 **macOS 上的 Xcode 26+ 和 XcodeGen 2.45.1+**。
+  `.xcodeproj` 在本地生成。CI 使用 Xcode 27。
 - **无需付费开发者账号或专用权限（entitlements）。** 应用目标特意配置为未签名
   （`CODE_SIGNING_ALLOWED=NO`），以便使用免费 Apple ID 通过侧载工具（如
   Sideloadly / AltStore / SideStore）安装；这些工具会在您的机器上重新签名 IPA。

@@ -2,165 +2,59 @@
 
 ![iosdpi](iosdpi_banner.svg)
 
-**iOS DPI 规避代理**
+**适用于 iPhone 和 iPad 的 DPI 绕过工具**
 
-<p align="center">
-  <a href="https://developer.apple.com/ios/"><img src="https://img.shields.io/badge/iOS-16%2B-0080FF?style=for-the-badge&logo=apple&logoColor=white" alt="iOS 16+"></a>
-  <a href="https://www.swift.org/"><img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9"></a>
-  <a href="https://en.wikipedia.org/wiki/C11_(C_standard_revision)"><img src="https://img.shields.io/badge/C11-555555?style=for-the-badge&logo=c&logoColor=white" alt="C11"></a>
-  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-0047B3?style=for-the-badge&logo=apache&logoColor=white" alt="License: Apache 2.0"></a>
-</p>
+[English](../README.md) · [Русский](README.ru.md) · [Türkçe](README.tr.md) · **简体中文**
 
-**其他语言版本：** [English](README.en.md) · [Русский](README.ru.md) · **简体中文** · [Türkçe](README.tr.md)
+[**↓ 下载 iosdpi**](https://github.com/il1rian/iosdpi/releases) &nbsp; · &nbsp; [安装指南](INSTALL.md) &nbsp; · &nbsp; [故障排查](TROUBLESHOOTING.md)
 
 </div>
 
-一款适用于 iPhone/iPad 的环回（loopback）DPI 规避代理。应用在设备上运行一个小型
-本地代理引擎，将每条连接的最初几个字节打乱同步（TLS ClientHello 记录拆分、TCP
-分段、低 TTL 诱饵、HTTP `Host:` 混淆），使那些以初始数据包/ClientHello 为依据的
-深度包检测中间设备无法识别该流量——因此也不会拦截或重置它。普通应用仍使用其
-正常的 TLS；不解密任何内容，也不安装任何证书。
+iosdpi 通过调整设备建立连接的方式，帮助绕过基于深度包检测（DPI）的网站封锁。无需远程服务器或安装根证书。
 
-深入内部细节见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；贡献者/代理不变量见
-[`AGENTS.md`](../AGENTS.md)。
+<p align="center">
+  <img src="screenshots/dashboard.png" width="31%" alt="代理运行状态">
+  <img src="screenshots/settings.png" width="31%" alt="策略和 DNS 设置">
+  <img src="screenshots/tester.png" width="31%" alt="策略测试结果">
+</p>
 
-## 工作原理（概述）
+## 安装前须知
 
-1. 您在应用中点击**启动**。内置的 C 引擎在 `127.0.0.1` 上绑定三个监听套接字：
-   HTTP 代理（默认 `8080`）、SOCKS5（默认 `10808`）和 PAC 服务器（默认 `8081`）。
-2. 将 Wi-Fi 代理设为手动后，遵守系统代理设置的应用会连接到
-   `127.0.0.1:<HTTP 端口>`。自动模式使用 PAC 脚本。
-3. 对于每条连接，引擎解析主机名（系统 DNS、自定义 UDP DNS 服务器或 DNS-over-HTTPS），
-   打开到目标的自身 TCP 连接，短暂等待客户端的第一个数据块，仅对该第一个数据块
-   应用活动策略，然后原样双向转发其余数据流。
+需要 iOS 或 iPadOS 16 及以上版本，以及可安装 IPA 文件的工具。iosdpi 适用于 Safari 和遵循 Wi-Fi 代理设置的应用，不代理蜂窝数据，也不会隐藏你的 IP 地址。
 
-由于它依赖 iOS 按网络划分的代理设置，它只影响您配置的 Wi-Fi网络，也只影响遵守
-系统代理的应用。蜂窝流量不经过代理。
+## 三步开始使用
 
-## 要求与构建
+1. 打开 iosdpi，点击**启动**，等待状态变为**运行中**。切换到 Safari 前请开启**后台保活**。每次重新启动应用时，该选项都会重置。
+2. 前往**设置 → Wi-Fi → ⓘ → 配置代理 → 手动**。填入下表中的信息并存储。
 
-已根据项目配置核实（`ios/project.yml`、CI 工作流程）：
+   | 服务器 | HTTP 端口 | 鉴定 |
+   | :--- | :--- | :--- |
+   | `127.0.0.1` | `8080` | 关闭 |
 
-- **iOS 16.0+** 部署目标；支持 iPhone 和 iPad；Swift 5.9 语言模式；直接编译进
-  应用目标的 C11 引擎。
-- 构建分层应用图标需要 **macOS 上的 Xcode 26+ 和 XcodeGen 2.45.1+**。
-  `.xcodeproj` 在本地生成。CI 使用 Xcode 27。
-- **无需付费开发者账号或专用权限（entitlements）。** 应用目标特意配置为未签名
-  （`CODE_SIGNING_ALLOWED=NO`），以便使用免费 Apple ID 通过侧载工具（如
-  Sideloadly / AltStore / SideStore）安装；这些工具会在您的机器上重新签名 IPA。
-  没有 VPN/Network Extension，没有 App Group，后台模式仅有 `audio`（仅供可选的
-  保活功能使用）。
+   如果改过端口，请使用应用中显示的值。
 
-构建应用：
+3. 在 Safari 打开网页。如果仍无法加载，请在 iosdpi 中点击**测试**，比较不同预设。建议先试 **TLS + TCP Split**。
 
-```sh
-cd ios
-brew install xcodegen
-xcodegen generate        # creates ios/iosdpi.xcodeproj (gitignored)
-# Open iosdpi.xcodeproj in Xcode, select scheme "iosdpi", and run to your device.
-```
+> [!IMPORTANT]
+> **停止 iosdpi 前**
+> 请恢复之前的 Wi-Fi 代理设置，通常为**关闭**。否则 Safari 可能会断开连接。
 
-未签名发布构建（CI 使用的方式）：
+**需要让局域网站点绕过代理？** 请使用[自动配置](INSTALL.md#optional-automatic-setup)启用 PAC 绕过规则。如果测试通过但 Safari 卡住，请改回手动模式。
 
-```sh
-xcodebuild -project iosdpi.xcodeproj -scheme iosdpi -sdk iphoneos \
-  -configuration Release -derivedDataPath build \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
-```
+## 了解更多
 
-Bundle ID 为 `com.iosdpi.app`（`PRODUCT_BUNDLE_IDENTIFIER`）；如需自定义用于侧载，
-请在生成前在 `ios/project.yml` 中修改。
+[设置与预设](SETTINGS.md) · [隐私](PRIVACY.md) · [构建与测试](BUILDING.md) · [架构](ARCHITECTURE.md) · [性能测试](BENCHMARKS.md) · [报告问题](https://github.com/il1rian/iosdpi/issues)
 
-在没有 Xcode 的情况下构建/测试 C 核心（Linux 或 macOS，需 `clang`、`make` 和
-`python3`）：
+## 类似项目
 
-```sh
-make -C core test     # full C test suite (release, -Werror)
-make -C core asan     # same suite under ASan+UBSan
-```
+- [ByeDPI](https://github.com/hufrea/byedpi)
+- [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI)
+- [ByeByeDPI](https://github.com/romanvht/ByeByeDPI)
 
-可选的 [Linux 页面加载测试](ARCHITECTURE.md#linux-page-benchmark) 使用 curl 和 Playwright Chromium
-访问土耳其列表中的全部 12 个网址，其中包含成人网站。
+---
 
-iOS 应用本身需要 macOS 与 Xcode/XcodeGen，或使用 GitHub Actions。
+**作者 [@il1rian](https://github.com/il1rian)**
 
-## 在 iOS 上使用
+我从零开发了这款 iOS 应用和它的 C 语言代理引擎，没有复用其他项目的应用或引擎代码。
 
-1. 在 iosdpi 中点击**启动**。使用 Safari 时请开启后台保活并确认其已生效。每次启动应用时此设置都会重置。
-2. 打开**设置 → Wi-Fi → (i) → 配置代理 → 手动**。输入服务器 `127.0.0.1`
-   和 iosdpi 显示的 **HTTP 端口**（默认 `8080`），关闭鉴定并存储。每个网络需单独设置。
-3. 在 Safari 打开网站并查看 iosdpi 的连接计数。策略测试器直接使用 HTTP 代理。
-   如果测试通过，但 Safari 在自动模式下卡住，请保持预设不变，改用手动模式。
-4. 停止 iosdpi 前，请将**配置代理**设为**关闭**。手动模式不使用 PAC 绕过规则，也不会回退到 DIRECT。
-
-**可选的自动模式。** 如需 PAC 绕过规则，选择“自动”并粘贴应用显示的 PAC URL
-（默认 `http://127.0.0.1:8081/proxy.pac`）。无点主机名、`*.local` 和直接输入的
-10.x.x.x、192.168.x.x 地址会直连。请先将内网域名后缀加入绕过列表，避免将查询发给外部 DNS。
-
-可选应用功能（按主界面出现顺序）：
-
-- **策略**：五个预设（`None`、`TLS Record Split`、`TLS + TCP Split`、
-  `TTL Disorder + Fast Retransmit`、`Aggressive`）。应用启动时默认使用
-  `TLS + TCP Split`。切换预设会立即应用于新连接。（预设名称始终以英文显示——它们
-  来自 C 核心。）
-- **自定义调优**：精细旋钮（TTL 值/延迟、分块延迟、TCP 拆分计数、TLS 记录数、
-  拆分偏移——`0` 表示自动/SNI 中点、初始等待、填充目标长度、Host 混淆开关、
-  MSG_OOB、详细日志、监听端口、PAC 绕过后缀列表）。保存会将预设标记为自定义，
-  并重启引擎使端口变更生效。自定义调优可分享：在“分享配置”下使用**复制分享
-  链接 / 复制 JSON**，在另一台设备上用**导入配置…**（粘贴 → 验证 → 应用）。
-- **DNS**：系统默认，或 Cloudflare（`https://1.1.1.1/dns-query`）、Google
-  （`https://8.8.8.8/dns-query`）、Quad9（`https://9.9.9.9/dns-query`）、AdGuard
-  （`https://94.140.14.14/dns-query`）的 DoH 预设，或自定义端点（DoH `https://…`
-  URL 或 UDP `IP[:port]` / `[IPv6][:port]`）。切换会立即刷新 DNS 缓存。端口必须
-  为 1024–65535 且互不相同。
-- **后台保活**（默认关闭）：播放静默音频循环，使 iOS 在您使用其他应用时更不
-  可能挂起代理。它与您的音乐混合播放（不会降低音量），可随时关闭。没有它时，
-  iOS 可能在后台挂起应用，代理连接会停滞，直到您返回应用。
-- **实时统计 / 实时日志**：连接/字节/去同步计数器与引擎日志（详细模式会增加
-  TRACE/DEBUG，包括收到服务器首批字节所需的时间）。工具栏的分享按钮会复制诊断包（状态、统计、最近 50 行日志）。
-
-## 架构摘要
-
-- `core/` —— 可移植的 C11 引擎：一个事件循环线程（Apple 平台上用 kqueue，其他
-  平台用 `poll`），同时服务 HTTP 代理、SOCKS5 和 PAC 监听器；工作线程上的异步
-  DNS（系统/UDP/DoH）；逐连接隧道，它会缓冲第一个数据块，应用阶段 A 改写（TLS
-  记录拆分、RFC 7685 填充、HTTP Host 混淆）和阶段 B 分段（TCP 拆分、低 TTL
-  诱饵 + 快速重传尾巴、可选 `MSG_OOB`），然后转发。
-- `ios/` —— SwiftUI 应用（单一目标/方案 `iosdpi`）：`AppModel` 状态、`CoreBridge`
-  作为唯一的 Swift→C 门面（生命周期、日志环、通过 `URLSession` 的 DoH）、预设/
-  自定义界面、策略测试器、配置分享、静默音频保活。通过 `Localizable.xcstrings`
-  本地化（英文为源语言；另有俄语、简体中文和土耳其语翻译）。不存在
-  NetworkExtension/VPN 代码。
-- 测试：通过 `make -C core test|asan` 运行 8 个 C 测试套件，另有独立的 Swift
-  配置测试以及 CI/QA 脚本中的静态 iOS 验证。
-
-完整的生命周期、数据包层面的细节和已观察到的限制见
-[`ARCHITECTURE.md`](ARCHITECTURE.md)；贡献者契约见 [`AGENTS.md`](../AGENTS.md)。
-
-## 已知限制 / 说明
-
-当前实现的实际范围：
-
-- **仅 Wi-Fi 与遵守代理的应用。** 蜂窝流量从不使用 PAC。拥有自有网络栈、证书
-  固定（certificate pinning）或忽略系统代理的应用会完全绕过 iosdpi（这是预期
-  行为；Safari 和普通应用是代表性测试情形）。
-- **不解密/不做 MITM。** 引擎只是转发 TCP 字节流，从不终止 TLS。策略只作用于
-  TCP 连接开头的字节（ClientHello / 第一个 HTTP 请求），因此只对以这些初始字节
-  为依据的 DPI 有效。
-- **仅 TCP。** HTTP 代理（CONNECT 与 `http://` 绝对 URI；发送到 HTTP 监听器的
-  origin-form 请求会被拒绝）、SOCKS5 CONNECT（无认证；无 UDP/BIND）以及通过
-  环回 HTTP 的 PAC。不转发 QUIC/UDP。
-- **iOS 后台限制。** 没有音频保活时，iOS 会在后台挂起应用，代理连接会停滞。
-  保活是面向侧载的变通办法，不是 App Store 机制。
-- **ClientHello 重组限制。** 如果第一条 TLS 记录包含完整的握手消息头，代理可以合并多条记录。
-  对于过大或不完整的消息，代理可能直接转发，不按 SNI 拆分。
-- **端口/环回约束。** 应用中监听器绑定 `127.0.0.1`（端口 1024–65535，互不相同）；
-  PAC 文件始终返回 `PROXY 127.0.0.1:<HTTP 端口>; DIRECT`。在自定义调优中设置的值
-  （调优参数、PAC 绕过、保活）不会跨应用启动保留——仅端口、DNS 选择和测试器
-  URL 会保留。
-- **未签名/侧载构建。** CI 生成供侧载工具重新签名的未签名 IPA；本仓库没有
-  App Store 构建。
-
-## 许可证
-
-Apache License 2.0 版本授权——见 [`LICENSE`](../LICENSE)。
+[GPL-3.0-only](../LICENSE) · [署名](../NOTICE)

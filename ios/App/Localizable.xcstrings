@@ -1841,6 +1841,34 @@
         }
       }
     },
+    "Developer on GitHub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Developer on GitHub"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разработчик на GitHub"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开发者的 GitHub 主页"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub’da geliştirici"
+          }
+        }
+      }
+    },
     "DoH (https://…) or UDP (IP / IP:port)": {
       "localizations": {
         "en": {
@@ -2773,6 +2801,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "HTTP, SOCKS5 ve PAC portlarının tümü farklı olmalıdır."
+          }
+        }
+      }
+    },
+    "Help and links": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Help and links"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Справка и ссылки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮助与链接"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yardım ve bağlantılar"
           }
         }
       }
@@ -4065,34 +4121,6 @@
         }
       }
     },
-    "Recent log:": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recent log:"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Недавний журнал:"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最近日志："
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Son günlük:"
-          }
-        }
-      }
-    },
     "Record splits": {
       "localizations": {
         "en": {
@@ -4121,6 +4149,34 @@
         }
       }
     },
+    "Releases": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Releases"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Версии"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布版本"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sürümler"
+          }
+        }
+      }
+    },
     "Remove %@": {
       "localizations": {
         "en": {
@@ -4145,6 +4201,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ kaldır"
+          }
+        }
+      }
+    },
+    "Report an issue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report an issue"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщить о проблеме"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报告问题"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sorun bildir"
           }
         }
       }
@@ -4653,34 +4737,6 @@
         }
       }
     },
-    "Share diagnostics": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share diagnostics"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Поделиться диагностикой"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "共享诊断信息"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tanılamayı paylaş"
-          }
-        }
-      }
-    },
     "Share link or JSON": {
       "localizations": {
         "en": {
@@ -5097,34 +5153,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Başlatılıyor…"
-          }
-        }
-      }
-    },
-    "Stats:": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stats:"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Статистика:"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "统计："
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "İstatistikler:"
           }
         }
       }
@@ -6853,34 +6881,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "iosdpi %@ · %@ · %@"
-          }
-        }
-      }
-    },
-    "iosdpi diagnostics": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "iosdpi diagnostics"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Диагностика iosdpi"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "iosdpi 诊断"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "iosdpi tanılama"
           }
         }
       }

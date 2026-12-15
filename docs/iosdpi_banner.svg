@@ -1,46 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 192" width="740" height="192" role="img" aria-label="IOSDPI logo">
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="246" viewBox="0 0 1080 246" role="img" aria-labelledby="title">
+  <title id="title">iosdpi · iPhone &amp; iPad</title>
   <defs>
-    <linearGradient id="ansiBlueBand" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#24C4FF"/>
-      <stop offset="34%" stop-color="#24C4FF"/>
-      <stop offset="34.1%" stop-color="#0080FF"/>
-      <stop offset="78%" stop-color="#0080FF"/>
-      <stop offset="78.1%" stop-color="#0047B3"/>
-      <stop offset="100%" stop-color="#0047B3"/>
+    <linearGradient id="night" x2="1" y2=".24">
+      <stop stop-color="#061035"/><stop offset=".58" stop-color="#102a70"/><stop offset="1" stop-color="#1541ae"/>
     </linearGradient>
-    <linearGradient id="ansiShadowBand" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#0EA5E9"/>
-      <stop offset="34%" stop-color="#0EA5E9"/>
-      <stop offset="34.1%" stop-color="#0066CC"/>
-      <stop offset="78%" stop-color="#0066CC"/>
-      <stop offset="78.1%" stop-color="#00388F"/>
-      <stop offset="100%" stop-color="#00388F"/>
+    <linearGradient id="Orbit" x2=".4" y2="1">
+      <stop stop-color="#99f0ff"/><stop offset="1" stop-color="#3480ff"/>
     </linearGradient>
+    <linearGradient id="Streak">
+      <stop stop-color="#32ffca"/><stop offset="1" stop-color="#f1fffb"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1080" height="246" rx="32"/></clipPath>
   </defs>
-
-  <!-- Double-line 3D ANSI Shadow wireframe rails -->
-  <g fill="none" stroke="url(#ansiShadowBand)" stroke-width="1.6" stroke-linejoin="miter">
-    <path d="M 78.5 41.0 L 150.5 41.0 L 150.5 65.0 L 126.5 65.0 L 126.5 137.0 L 150.5 137.0 L 150.5 161.0 L 78.5 161.0 L 78.5 137.0 L 102.5 137.0 L 102.5 65.0 L 78.5 65.0 Z" fill-rule="evenodd"/>
-    <path d="M 163.7 41.0 L 259.7 41.0 L 259.7 161.0 L 163.7 161.0 Z M 187.7 65.0 L 235.7 65.0 L 235.7 137.0 L 187.7 137.0 Z" fill-rule="evenodd"/>
-    <path d="M 272.9 41.0 L 368.9 41.0 L 368.9 65.0 L 296.9 65.0 L 296.9 89.0 L 368.9 89.0 L 368.9 161.0 L 272.9 161.0 L 272.9 137.0 L 344.9 137.0 L 344.9 113.0 L 272.9 113.0 Z" fill-rule="evenodd"/>
-    <path d="M 382.1 41.0 L 460.1 41.0 L 460.1 59.0 L 478.1 59.0 L 478.1 143.0 L 460.1 143.0 L 460.1 161.0 L 382.1 161.0 Z M 406.1 65.0 L 448.1 65.0 L 448.1 137.0 L 406.1 137.0 Z" fill-rule="evenodd"/>
-    <path d="M 491.3 41.0 L 587.3 41.0 L 587.3 113.0 L 515.3 113.0 L 515.3 161.0 L 491.3 161.0 Z M 515.3 65.0 L 563.3 65.0 L 563.3 89.0 L 515.3 89.0 Z" fill-rule="evenodd"/>
-    <path d="M 600.5 41.0 L 672.5 41.0 L 672.5 65.0 L 648.5 65.0 L 648.5 137.0 L 672.5 137.0 L 672.5 161.0 L 600.5 161.0 L 600.5 137.0 L 624.5 137.0 L 624.5 65.0 L 600.5 65.0 Z" fill-rule="evenodd"/>
-    <path d="M 73.5 36.0 L 145.5 36.0 L 145.5 60.0 L 121.5 60.0 L 121.5 132.0 L 145.5 132.0 L 145.5 156.0 L 73.5 156.0 L 73.5 132.0 L 97.5 132.0 L 97.5 60.0 L 73.5 60.0 Z" fill-rule="evenodd"/>
-    <path d="M 158.7 36.0 L 254.7 36.0 L 254.7 156.0 L 158.7 156.0 Z M 182.7 60.0 L 230.7 60.0 L 230.7 132.0 L 182.7 132.0 Z" fill-rule="evenodd"/>
-    <path d="M 267.9 36.0 L 363.9 36.0 L 363.9 60.0 L 291.9 60.0 L 291.9 84.0 L 363.9 84.0 L 363.9 156.0 L 267.9 156.0 L 267.9 132.0 L 339.9 132.0 L 339.9 108.0 L 267.9 108.0 Z" fill-rule="evenodd"/>
-    <path d="M 377.1 36.0 L 455.1 36.0 L 455.1 54.0 L 473.1 54.0 L 473.1 138.0 L 455.1 138.0 L 455.1 156.0 L 377.1 156.0 Z M 401.1 60.0 L 443.1 60.0 L 443.1 132.0 L 401.1 132.0 Z" fill-rule="evenodd"/>
-    <path d="M 486.3 36.0 L 582.3 36.0 L 582.3 108.0 L 510.3 108.0 L 510.3 156.0 L 486.3 156.0 Z M 510.3 60.0 L 558.3 60.0 L 558.3 84.0 L 510.3 84.0 Z" fill-rule="evenodd"/>
-    <path d="M 595.5 36.0 L 667.5 36.0 L 667.5 60.0 L 643.5 60.0 L 643.5 132.0 L 667.5 132.0 L 667.5 156.0 L 595.5 156.0 L 595.5 132.0 L 619.5 132.0 L 619.5 60.0 L 595.5 60.0 Z" fill-rule="evenodd"/>
+  <g clip-path="url(#frame)">
+    <rect width="1080" height="246" fill="url(#night)"/>
+    <g transform="translate(145 123) scale(.23) translate(-512 -512)">
+  <g transform="translate(512 512) rotate(-32)" fill="url(#Orbit)">
+    <path d="M-314 -90 A327 327 0 0 1 300 -130 Q310 -106 284 -106 L170 -106 Q153 -106 141 -120 A185 185 0 0 0 -160 -93 Q-170 -76 -190 -75 L-295 -70 Q-320 -69 -314 -90Z"/>
+    <path d="M-314 90 A327 327 0 0 0 300 130 Q310 106 284 106 L170 106 Q153 106 141 120 A185 185 0 0 1 -160 93 Q-170 76 -190 75 L-295 70 Q-320 69 -314 90Z"/>
   </g>
-
-  <!-- Crisp 3-band solid block letters -->
-  <g fill="url(#ansiBlueBand)">
-    <path d="M 67.5 30.0 L 139.5 30.0 L 139.5 54.0 L 115.5 54.0 L 115.5 126.0 L 139.5 126.0 L 139.5 150.0 L 67.5 150.0 L 67.5 126.0 L 91.5 126.0 L 91.5 54.0 L 67.5 54.0 Z" fill-rule="evenodd"/>
-    <path d="M 152.7 30.0 L 248.7 30.0 L 248.7 150.0 L 152.7 150.0 Z M 176.7 54.0 L 224.7 54.0 L 224.7 126.0 L 176.7 126.0 Z" fill-rule="evenodd"/>
-    <path d="M 261.9 30.0 L 357.9 30.0 L 357.9 54.0 L 285.9 54.0 L 285.9 78.0 L 357.9 78.0 L 357.9 150.0 L 261.9 150.0 L 261.9 126.0 L 333.9 126.0 L 333.9 102.0 L 261.9 102.0 Z" fill-rule="evenodd"/>
-    <path d="M 371.1 30.0 L 449.1 30.0 L 449.1 48.0 L 467.1 48.0 L 467.1 132.0 L 449.1 132.0 L 449.1 150.0 L 371.1 150.0 Z M 395.1 54.0 L 437.1 54.0 L 437.1 126.0 L 395.1 126.0 Z" fill-rule="evenodd"/>
-    <path d="M 480.3 30.0 L 576.3 30.0 L 576.3 102.0 L 504.3 102.0 L 504.3 150.0 L 480.3 150.0 Z M 504.3 54.0 L 552.3 54.0 L 552.3 78.0 L 504.3 78.0 Z" fill-rule="evenodd"/>
-    <path d="M 589.5 30.0 L 661.5 30.0 L 661.5 54.0 L 637.5 54.0 L 637.5 126.0 L 661.5 126.0 L 661.5 150.0 L 589.5 150.0 L 589.5 126.0 L 613.5 126.0 L 613.5 54.0 L 589.5 54.0 Z" fill-rule="evenodd"/>
+  <path transform="translate(512 512) rotate(-32)" fill="url(#Streak)"
+        d="M-437 -12 Q-90 -56 362 -70 A70 70 0 1 1 362 70 Q-90 56 -437 12 Q-457 10 -457 0 Q-457 -10 -437 -12Z"/>
+    </g>
+    <g font-family="Inter, Helvetica, Arial, sans-serif">
+      <text x="282" y="145" fill="white" font-size="111" font-weight="700" letter-spacing="-6">iosdpi</text>
+      <text x="290" y="192" font-size="21" fill="#a5f9ec" letter-spacing="4">iPhone + iPad</text>
+    </g>
+    <g transform="rotate(-32 887 126)" fill="none" stroke="#83cdff">
+      <ellipse cx="887" cy="126" rx="108.55" ry="65" stroke-opacity="0.45"/>
+      <ellipse cx="887" cy="126" rx="153.64" ry="92" stroke-opacity="0.4"/>
+      <ellipse cx="887" cy="126" rx="198.73" ry="119" stroke-opacity="0.35"/>
+      <ellipse cx="887" cy="126" rx="243.82" ry="146" stroke-opacity="0.3"/>
+      <ellipse cx="887" cy="126" rx="288.91" ry="173" stroke-opacity="0.25"/>
+      <ellipse cx="887" cy="126" rx="334" ry="200" stroke-opacity="0.2"/>
+      <ellipse cx="887" cy="126" rx="379.09" ry="227" stroke-opacity="0.15"/>
+      <path d="M502 126H1280" stroke="#abfff0" stroke-width="2"/>
+      <circle cx="1040" cy="126" r="9" fill="#affff1" stroke="none"/>
+    </g>
   </g>
 </svg>

@@ -1,112 +1,45 @@
-# iosdpi Architecture
+# Inside iosdpi
 
-Deep technical reference. Companion docs: `AGENTS.md` (agent invariants),
-`README.md` (user guide; translations in `docs/README.*.md`). Everything below
-is verified against the source at audit time; uncertain/dead areas are called
-out explicitly.
+[User guide](../README.md) · [Build and test](BUILDING.md) · [Measure performance](BENCHMARKS.md) · [Privacy](PRIVACY.md)
 
-## App icon
+The app runs the proxy and the browser makes the requests. Both processes
+are on the same device. A Wi-Fi proxy setting determines which requests
+reach the engine. Start with the route when debugging a slow connection.
 
-XcodeGen 2.45.1+ includes `ios/App/AppIcon.icon` through the target's `App`
-source directory. Xcode 26+ compiles it as `AppIcon` for the iOS 16+ target.
-Keep the name unique across asset catalogs. Edit the 1024-square orbit and
-streak SVGs in `Assets/` and their fills in Icon Composer. The mono appearance
-drives clear and tinted variants. Preview both on light and dark wallpapers.
+| Entry point | How traffic reaches the core |
+| --- | --- |
+| Manual Wi-Fi proxy | Apps that follow the system setting connect to the HTTP listener directly. |
+| Automatic Wi-Fi proxy | iOS fetches the PAC script, evaluates bypass rules and may fall back to a direct connection. |
+| Strategy Tester | An ephemeral URLSession selects the HTTP proxy explicitly. Each probe measures one URL, without rendering a page. |
+| SOCKS5 client | The client selects the SOCKS port explicitly and requests a TCP connection. |
 
-## End-to-End Request Lifecycle
+## Request lifecycle
 
-```
- USER taps Start in app
-        |
- AppModel.buildConfig() --(dpi_config_t by value)--> CoreBridge.startAsync
-        |   serial lifecycleQueue (off-main)
- dpicore_create(cfg, dpiLogTrampoline, self)   [config copied + clamped]
- dpicore_set_doh_callback (iff dns_server classifies as DoH)
-        |
- dpicore_start: dpi_loop_init + dpi_dns_create (8 worker pthreads)
-        + dpi_http_proxy_start / dpi_socks5_start / dpi_pac_start (bind_addr, ports)
-        + spawn engine pthread -> dpi_loop_run
-        |
-        v
- +-------------------------------------------------------------------+
- | iOS Wi-Fi (Configure Proxy > Automatic) fetches PAC URL           |
- |   GET http://127.0.0.1:<pac_port>/proxy.pac  (or "/" )            |
- |   pac.c FindProxyForURL(url, host):                               |
- |     DIRECT  if isPlainHostName / 127.* / localhost /               |
- |             literal 192.168/16 or 10/8 / *.local /                |
- |             cfg.pac_bypass suffix (dnsDomainIs || ==)             |
- |     else "PROXY 127.0.0.1:<http_port>; DIRECT"  (127 hardcoded)   |
- +------------------------------++------------------------------------+
-                                |  apps honor system proxy only
-        +-----------------------++-----------------------+
-        | CONNECT host:443 (HTTPS)                | http://host/path absolute-URI
-        | or explicit SOCKS5 CONNECT cfg socks    | (plain HTTP via HTTP proxy)
-        v                                               v
- HTTP/SOCKS listener accept (loop thread)      HTTP listener parse_request:
-   set NONBLOCK/CLOEXEC/NOSIGPIPE/NODELAY       400 on malformed/oversize (>32 KiB)
-   one-shot handshake timer (io_timeout)        CONNECT -> "200 Connection
-        |                                        Established / Proxy-Agent: iosdpi"
-        | capture prebuf (bytes past headers)  abs-URI -> dpi_http_rewrite_request
-        |                                        (origin-form, dedup Host,
-        +---- dpi_loop_del(fd) BEFORE handoff --+  strip Proxy-Connection)
-                        |
-                   dpi_tunnel_start(core, cfd, host, port, prebuf, flags)
-                        |  TUNNEL_PLAIN_HTTP iff plain http (rewrite later reqs)
-                        v
-   T_RESOLVE: dpi_dns_resolve (async, callback via dpi_loop_post, loop thread)
-        |   literal IP fast path / cache hit -> posted immediately
-        |   miss -> coalesced job on 8 DNS workers: UDP RFC1035 | host DoH | getaddrinfo
-        |   result is a candidate list (<=4 addrs, resolver order)
-        v
-   T_CONNECT: racing connect() attempts to candidates (250 ms stagger,
-        10 s overall deadline; immediate loser failure launches next)
-        EINPROGRESS -> wait DPI_EV_WRITE per attempt; SO_ERROR check; winner wins
-        v
-   T_WAIT_INITIAL: both fds READ; client bytes buffered in c2s (<=initial_buf_max,
-        default 16384; pipelined flight drained at connect-ready); server
-        bytes buffered but NOT forwarded yet; idle timer armed;
-        initial timer armed (initial_wait_ms, default 120)
-        decide when: first byte != 0x16 | full TLS record buffered+parsed |
-                     multi-record handshake completed+defragmented |
-                     invalid record header | buffer cap | grace deadline
-        v
-   tunnel_decide -> dpi_desync_build_plan(cfg, c2s)   [Stage A + Stage B, see below]
-        on plan failure (non-ENOMEM transforms degrade silently; ENOMEM or
-        invalid plan -> single-segment RAW fallback copy)
-        v
-   T_STAGED: listeners paused; per-segment: optional timer delay, optional
-        low-TTL setsockopt on seg0..., optional 1-byte MSG_OOB before seg0,
-        send() app_buf slices (EAGAIN -> wait DPI_EV_WRITE); then free plan,
-        consume c2s, restore TTL
-        v
-   T_RELAY: bidirectional copy, 16 KiB recv chunks, 256 KiB high / 128 KiB low
-        water marks pause reading, half-close propagation
-        (shutdown(SHUT_WR) each way; close when both done), idle timeout
-        (io_timeout_ms, refreshed on recv/send; stats timeouts++)
-        response bytes (s2c) are NEVER rewritten/segmented
-        v
-   tunnel_close: cancel timers, loop_del+close both fds, free plan+bufs,
-        connections_active--, flush bytes_up/down into core stats
+```text
+AppModel → CoreBridge → dpicore_start
+                            │
+                 HTTP or SOCKS handshake
+                            │
+             transfer client fd + buffered bytes
+                            ↓
+             resolve → race addresses → collect first payload
+                                              │
+                          rewrite or pass through → staged send
+                                                       ↓
+                                    relay both ways → cleanup
 ```
 
-Direct/bypass fallback rules, precisely:
+HTTP CONNECT and SOCKS5 can acknowledge a request before the origin
+connection succeeds. A local success reply alone tells you nothing about
+DNS, the upstream handshake or the final HTTP status. A server response
+stays encrypted for HTTPS. The proxy never has the keys.
 
-- **Manual Wi-Fi proxy** connects to `127.0.0.1:<http_port>` without
-  authentication. It skips PAC evaluation, its bypass rules and its
-  DIRECT fallback. Turn the proxy off before stopping the engine.
-- **PAC level**: `DIRECT` hosts above never touch the proxy at all. All other
-  hosts get `PROXY 127.0.0.1:<http_port>; DIRECT` — if the proxy is
-  unreachable, iOS falls back to a direct connection (which DPI may block,
-  but the app itself does not retry with a different strategy).
-- **Engine level**: there is no automatic retry with another preset. Within
-  one resolve result, connect attempts race/fall back across the candidate
-  addresses (Happy-Eyeballs-style, under one deadline); if every candidate
-  or the resolve itself fails, that one tunnel fails
-  (`connections_failed++`); the client sees a closed/reset stream
-  (HTTP listener sends `502 Bad Gateway` only when the tunnel cannot start;
-  `400/500` for parse failures before handoff).
+- [Event loop, sockets and protocols](#engine)
+- [Swift app and settings](#application)
+- [Ownership and shutdown](#ownership-and-shutdown)
+- [Limits](#limits)
 
-## C DPI Bypass Engine Internals
+## Engine
 
 ### Event loop, timers, tasks (`engine.c`)
 
@@ -132,8 +65,7 @@ Direct/bypass fallback rules, precisely:
   `timer_lock` (the live timeout can shrink). No wake is needed because
   the loop computes its wait after dispatch. Cross-thread timer additions
   still wake the loop. Loop timeout = next timer deadline
-  (capped at 3600000 ms; -1/infinite when no timers). `close()` retries on
-  `EINTR`. The engine does not mutate process-wide `SIGPIPE` handling;
+  (capped at 3600000 ms; -1/infinite when no timers). `dpi_close` calls `close()` once to avoid closing a reused descriptor after `EINTR`. The engine does not mutate process-wide `SIGPIPE` handling;
   listeners/accepted/upstream sockets use `SO_NOSIGPIPE` where available and
   send paths use `MSG_NOSIGNAL` where available.
 
@@ -291,8 +223,7 @@ Stage B (segmentation of the Stage A buffer; `DPI_MAX_DESYNC_CHUNKS=12` cap):
   staged finish. Failure to set TTL just skips disorder for that tunnel.
 - **OOB**: `plan.use_oob = cfg.oob_inject` (**bool only — the
   `DPI_STRAT_OOB` flag bit is not consulted here**); before segment 0 the
-  engine best-effort sends one zero byte with `MSG_OOB` and ignores the
-  result. Off by default.
+  engine best-effort sends one zero byte with `MSG_OOB` and logs failure. Off by default.
 - Plan allocation is owned by the tunnel (`plan.app_buf`); freed at staged
   finish/close via `dpi_desync_plan_free`. Abort paths: ENOMEM from any
   Stage A primitive aborts the plan → tunnel builds a 1-segment RAW fallback
@@ -308,7 +239,7 @@ handoff, excluding PAC evaluation. For HTTPS the reply typically starts
 with TLS handshake bytes. This cannot measure encrypted HTTP TTFB or paint.
 
 States: `T_RESOLVE → T_CONNECT → T_WAIT_INITIAL → T_STAGED → T_RELAY`
-(`T_DRAIN` declared; relay handles both directions until both half-closes
+(relay handles both directions until both half-closes
 complete). `T_CONNECT` races the resolve candidate list: a new attempt
 launches every 250 ms, an immediate attempt failure launches the next at
 once, and the whole phase is bounded by a 10 s deadline timer (decoupled
@@ -419,7 +350,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
   `http_rewritten` counts
   listener-level absolute-URI rewrites only.
 
-## Swift / iOS Layer Internals
+## Application
 
 ### Lifecycle and state (`AppModel.swift`, `iosdpiApp.swift`, `CoreBridge.swift`)
 
@@ -453,8 +384,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
   pending batching, generation counter for clear) → `@MainActor` handler →
   isolated `LogStore` (500 cap) so log bursts don't re-render the whole
   Form. `note(_:)` injects local status lines through the same path.
-  UI: `ContentView` shows counters, a shareable diagnostics text (last 50
-  log lines), and `LogConsoleView` (copy/clear, auto-scroll).
+  The live log supports copying and clearing. The app does not attach logs to issue reports.
 
 ### Config construction, presets, custom tuning
 
@@ -478,7 +408,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
   1024–65535 distinct); Cancel/swipe discards, Save copies to `AppModel`,
   marks preset Custom, and **restarts** the engine. It has no toggles for
   the three inherited strategy bits (record-split/TCP/TTL) — those persist
-  from the last applied preset (see AGENTS.md gotcha) and are now shown
+  from the last applied preset and are now shown
   read-only (On/Off) in the Features section and the import preview so
   inert steppers are visible before saving. The PAC bypass field mirrors
   `ShareableConfig` validation (>511 UTF-8 bytes or control characters
@@ -555,7 +485,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
 - Decoding is resilient (missing keys → the same defaults as the app,
   unknown keys ignored; wrong types fail). `validated()` is strict: every
   range matches the Custom tuning controls (TTL 1–6, delays, splits
-  2–8/2–4, offsets 0–2048, ports 1024–65535 distinct, PAC ≤511 chars no
+  2–8/2–4, offsets 0–2048, ports 1024–65535 distinct, PAC ≤511 UTF-8 bytes no
   controls, provider in the known set, custom DNS via the injected
   validator — the app passes `DNSEndpointParser`). Errors are typed
   (`ShareableConfigError`) with user-facing messages; nothing mutates on
@@ -578,7 +508,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
   claims playback while paused and a later start can recover), restarting
   session/engine/loop. Cleanup deactivates the session with
   `.notifyOthersOnDeactivation` and clears `isActive`. The file's own header
-  notes App Store review would reject silent-audio keep-alive — this targets
+  notes silent audio may conflict with App Store review requirements — this targets
   sideloaded/development builds.
 - State propagation: `AppModel` subscribes to `BackgroundKeepAlive.$isActive`
   and `.$errorText` via Combine (stored in `keepAliveCancellables`), hopping
@@ -593,7 +523,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
   Strategy (preset list w/ checkmark + Custom tuning sheet), DNS (picker +
   custom field w/ live validation), keep-alive toggle, live log section.
   Floating bottom bar (`FloatingControlBar`): Start/Stop (prominent) +
-  Test + Guide sheets. Diagnostics `ShareLink` in the toolbar.
+  Test + Guide sheets. The toolbar help menu links to setup, releases, issues and the developer profile.
   `LiquidGlassStyle` uses `.glass`/`.glassProminent` + `GlassEffectContainer`
   only under `#available(iOS 26.0,*)`, `.ultraThinMaterial`/bordered fallbacks
   below; `onChangeCompat` bridges the iOS 17 `onChange` signature.
@@ -602,7 +532,7 @@ dns_server empty, cache 300 s, pac_bypass empty.
   The app cannot change the Wi-Fi configuration. The tester explicitly
   selects the HTTP proxy independently of the Wi-Fi mode.
 
-## Memory, Concurrency & Error Handling Across C/Swift
+## Ownership and shutdown
 
 **Ownership.** C owns: the `dpicore` handle (calloc), its copied config,
 loop entries/timers/task nodes, listener structs/fds, per-connection structs
@@ -653,123 +583,16 @@ freeing the loop. Pending queued tasks run their cleanup callbacks even when
 their user callbacks are cancelled by shutdown. `dpicore_stop` from the engine
 thread remains request-only (no join/teardown); the app never does this.
 
-## Observed Limitations & Technical Debt
+## Limits
 
-Verified in source (not speculative):
+| Constraint | Consequence |
+| --- | --- |
+| System Wi-Fi proxy | Cellular traffic, UDP, QUIC and apps that ignore the proxy are outside its scope. |
+| 16 KiB initial buffer and bounded grace period | Oversized or incomplete handshakes may pass without SNI-aware splitting. The first record needs the handshake header for reassembly. |
+| TCP segmentation | The kernel can merge or resegment writes. Counters describe the plan, not observed wire boundaries. |
+| One address from DoH | Upstream racing helps only when the selected resolver returns several addresses. UDP DNS has no TCP retry for truncated replies. |
+| Single-address listeners | A listener binds the first usable address. The app uses IPv4 loopback. |
+| iOS background suspension | Switching apps can pause the proxy. The optional audio session offers no uptime guarantee. |
 
-1. **16-bit idle timeout.** The default and maximum are 65535 ms. The idle
-   tunnel timeout therefore maxes at ~65.5 s. Listener handshake timers are
-   one-shot from accept and never refreshed (slow clients die even while
-   dripping bytes), unlike tunnel idle timers.
-2. **Bounded ClientHello reassembly.** The initial buffer holds at most
-   16384 bytes. A handshake header split across records cannot be rebuilt
-   and may wait for the grace deadline before opaque forwarding.
-3. **Silent desync degradation is mostly invisible.** Pad/record-split
-   precondition failures are still swallowed (now including the
-   already-padded ClientHello case, which skips padding rather than
-   emitting a duplicate extension), but TTL set/restore failures and
-   MSG_OOB failures are logged, and `desync_applied` only counts plans
-   that actually transformed bytes or segmented (see stats semantics).
-   Users still cannot distinguish "strategy ran" from "strategy was
-   attempted" for Stage A precondition failures from the UI alone.
-4. **Single-address listeners.** First successful `getaddrinfo` entry only;
-   `bind_addr=0.0.0.0` yields one (v4) socket, `::` yields v6-only
-   (`IPV6_V6ONLY`). The PAC fallback still hardcodes `127.0.0.1`, so LAN
-   binding via the C API produces a PAC that points at loopback.
-5. **HTTP listener surface is narrow.** Origin-form requests → 400;
-   `https://` absolute-URIs → 400; no chunked-request handling (framing is
-   header-scan only; bodies are opaque tunnel bytes). SOCKS5 is no-auth
-   CONNECT-only (the `0x07`/`0x08` replies exist; UDP/BIND/auth do not).
-6. **Initial-wait grace is bounded.** The initial timer drains the client
-   socket before deciding (timers fire before fd dispatch); an incomplete
-   first record is then extended in `initial_wait_ms` windows up to 2 s
-   after the first byte — covering fragmentation and single-loop-thread
-   load — and force-decided (opaque) at that bound, so a slow-drip client
-   cannot hold the tunnel in `T_WAIT_INITIAL` indefinitely. A handshake
-   fragmented across TLS records is defragmented in place before parsing.
-   With zero bytes buffered the window re-arms (bounded by the idle timer)
-   so a briefly idle client still gets its first payload staged.
-   Separately, a server EOF during the wait force-decides and flushes
-   buffered banner bytes through relay instead of discarding them.
-7. **DNS is exclusive-mode with no fallback.** Configured UDP failure does
-   not fall back to system/DoH and vice versa. DoH is POST-only RFC 8484
-   (no GET), A-then-AAAA only on `ENOENT`, and returns a single candidate
-   (the public hook writes one IP); UDP/system results carry up to 4
-   candidates for connect racing. UDP DNS has no TCP fallback for
-   truncated (TC-bit) answers — the parser ignores TC entirely. Stray
-   wrong-ID datagrams are dropped with a 250 ms grace for the real answer,
-   then the qtype fails fast. Failures are negatively cached for 10 s.
-8. **Sorted fd array.** Binary search gives O(log n) dispatch lookup.
-   Insertions and deletions may still move O(n) entries.
-9. **Swift-side persistence quirk.** Tuning/PAC/keep-alive choices do not
-   persist across launches (only ports, DNS choice, and tester URLs do);
-   the launch preset is always TLS + TCP Split.
-10. **TCP split cap is 8 by design.** `DPI_MAX_TCP_SPLIT` bounds the slicer,
-    `clamp_config`, the Custom stepper, and `ShareableConfig` validation;
-    plans exceed 8 segments only via the TTL fast-retransmit tail
-    (storage cap `DPI_MAX_DESYNC_CHUNKS` = 12).
-11. **Shutdown from the engine thread** requests stop only. A host thread
-    must subsequently join and tear down the engine via stop or destroy.
-12. **No packet-level coverage on iOS.** There is no NetworkExtension/VPN
-    target (the `project.yml` block is a comment requiring a paid developer
-    account, App Groups, and tunnel sources that do not exist). Cellular
-    traffic and apps ignoring the Wi-Fi proxy are entirely out of scope —
-    by construction, not by omission in the engine.
-
-## Linux page benchmark
-
-Run from the checkout root with Clang, curl (JSON write-out), Python 3,
-Playwright for Python and its sandboxed Chromium headless shell. These are
-developer tools only. The benchmark visits all Turkey URLs, including adult
-sites, and their subresources. Keep the JSONL local if browsing data is private.
-
-```sh
-# In a Python virtual environment with Playwright installed
-python3 -m playwright install chromium --only-shell
-base=$(mktemp -d)
-git archive 8faefab core | tar -x -C "$base"
-python3 tools/benchmark.py --baseline "$base" --rounds 3 --jobs 6 > ~/paired.jsonl
-python3 tools/benchmark.py --summary ~/paired.jsonl
-```
-
-The script reads the 12 URLs from StrategyTester.swift. It builds the current
-standalone runner against both cores with temporary timing probes. Each
-sample starts a new loopback proxy on an ephemeral HTTP port. The two arms
-run consecutively per site, preset and mode, alternating order across rounds.
-Pairs are shuffled with seed 42. Concurrent jobs share bandwidth. Use
-`--jobs 1` to isolate pairs, `--presets 2` for the launch preset or
-`--dns IP` to test custom UDP DNS on the current arm. Both arms otherwise
-use system DNS. Custom has no fixed preset values.
-
-- curl measures one HTTPS GET through CONNECT without following redirects.
-  DNS includes worker queue time through the resolver callback. Connect
-  runs from there to the winning upstream connection. TLS is an estimate
-  of the remaining time to curl's appconnect after loopback connect, DNS
-  and upstream TCP. Local TLS setup can overlap resolution. TTFB and total
-  are cumulative milliseconds from curl start.
-- Chromium follows redirects in a fresh context with QUIC disabled. Page
-  time ends at load, including blocking subresources. Finished and failed
-  network request counts cover that window. A loaded page can still have
-  failed assets, a challenge or a block notice. Later lazy content is excluded.
-- Both modes allow 15 s and count completed HTTP 200–399 as success.
-  Summaries show median / nearest-rank p90 on successes, plus success
-  counts over all attempts. Wakes count loop_wake calls over proxy lifetime,
-  including teardown. The OS resolver cache and remote caches can stay warm.
-  WSL2 NAT adds a hop that affects TTL tests. Linux poll, curl and Chromium
-  cannot predict iOS kqueue, URLSession, Safari or background suspension.
-
-For Automatic proxy comparisons use a baseline core from `ea22006` and:
-```sh
-python3 tools/benchmark.py --check-pac
-python3 tools/benchmark.py --baseline "$base" --pac --presets 2 --rounds 4 --jobs 2 > ~/pac.jsonl
-python3 tools/benchmark.py --summary ~/pac.jsonl
-```
-The offline check runs the generated PAC in a blank browser page with
-local and public names, LAN addresses and similar-looking DNS names.
-The PAC benchmark runs that check first, then launches a fresh browser
-per navigation with the engine's PAC URL. It counts missing tunnels to
-the original hostname as failures. `to_proxy` measures navigation start
-to the first matching proxy DNS handoff, including browser scheduling.
-`fcp` is first contentful paint from the document performance timeline
-when available within 1.5 s after load. Paint can follow load. Neither
-metric isolates the cost of DNS or emulates Safari's resolver.
+See [the benchmark guide](BENCHMARKS.md) for measurement boundaries and
+[the build guide](BUILDING.md) for the icon, toolchain and test commands.

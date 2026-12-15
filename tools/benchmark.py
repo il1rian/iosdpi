@@ -1,4 +1,4 @@
-"""Linux HTTP proxy benchmark. Run from repo root. See docs/ARCHITECTURE.md."""
+"""Linux HTTP proxy benchmark. Run from repo root. See docs/BENCHMARKS.md."""
 import argparse
 import asyncio
 import json

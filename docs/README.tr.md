@@ -2,196 +2,59 @@
 
 ![iosdpi](iosdpi_banner.svg)
 
-**iOS DPI aşma proxy'si**
+**iPhone ve iPad için DPI engellerini aşma aracı**
 
-<p align="center">
-  <a href="https://developer.apple.com/ios/"><img src="https://img.shields.io/badge/iOS-16%2B-0080FF?style=for-the-badge&logo=apple&logoColor=white" alt="iOS 16+"></a>
-  <a href="https://www.swift.org/"><img src="https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 5.9"></a>
-  <a href="https://en.wikipedia.org/wiki/C11_(C_standard_revision)"><img src="https://img.shields.io/badge/C11-555555?style=for-the-badge&logo=c&logoColor=white" alt="C11"></a>
-  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-0047B3?style=for-the-badge&logo=apache&logoColor=white" alt="License: Apache 2.0"></a>
-</p>
+[English](../README.md) · [Русский](README.ru.md) · **Türkçe** · [简体中文](README.zh-Hans.md)
 
-**Diğer dil sürümleri:** [English](README.en.md) · [Русский](README.ru.md) · [简体中文](README.zh-Hans.md) · **Türkçe**
+[**↓ iosdpi’yi indir**](https://github.com/il1rian/iosdpi/releases) &nbsp; · &nbsp; [Kurulum](INSTALL.md) &nbsp; · &nbsp; [Sorun giderme](TROUBLESHOOTING.md)
 
 </div>
 
-iPhone/iPad için bir loopback DPI aşma proxy'si. Uygulama, cihazınızda küçük bir
-yerel proxy motoru çalıştırır ve her bağlantının ilk baytlarını eşzamanlılık dışına
-çıkarır (TLS ClientHello kayıt bölme, TCP segmentasyonu, düşük TTL tuzakları,
-HTTP `Host:` karıştırma); böylece ilk paket/ClientHello'ya odaklanan derin paket
-inceleme ara kutuları akışı tanımaz — dolayısıyla engellemez/sıfırlamaz. Sıradan
-uygulamalar normal TLS'lerini kullanmaya devam eder; hiçbir şey çözülmez, hiçbir
-sertifika kurulmaz.
+iosdpi, derin paket incelemesi (DPI) ile uygulanan site engellerini aşmaya yardımcı olur. Bağlantının başlangıcını doğrudan cihazınızda değiştirir. Uzak sunucu veya kök sertifika gerekmez.
 
-Derin iç detaylar [`ARCHITECTURE.md`](ARCHITECTURE.md) içinde; katkıda bulunan/
-aracı değişmezleri [`AGENTS.md`](../AGENTS.md) içinde yer alır.
+<p align="center">
+  <img src="screenshots/dashboard.png" width="31%" alt="Çalışan proxy">
+  <img src="screenshots/settings.png" width="31%" alt="Strateji ve DNS ayarları">
+  <img src="screenshots/tester.png" width="31%" alt="Strateji testi sonuçları">
+</p>
 
-## Nasıl çalışır (genel bakış)
+## Kurulumdan önce
 
-1. Uygulamada **Başlat**'a dokunursunuz. Yerleşik C motoru, `127.0.0.1` üzerinde üç
-   dinleyici soketini bağlar: HTTP proxy (varsayılan `8080`), SOCKS5 (varsayılan
-   `10808`) ve bir PAC sunucusu (varsayılan `8081`).
-2. Wi-Fi proxy ayarını Elle seçtiğinizde sistem proxy’sini kullanan uygulamalar
-   `127.0.0.1:<HTTP port>` adresine bağlanır. Otomatik ayarda PAC betiği kullanılır.
-3. Her bağlantı için motor, ana makine adını çözer (sistem DNS'i, özel bir UDP DNS
-   sunucusu veya DNS-over-HTTPS), hedefe kendi TCP bağlantısını açar, istemcinin
-   ilk yükünü kısaca bekler, etkin stratejiyi yalnızca o ilk yüke uygular ve
-   ardından akışın geri kalanını her iki yönde de dokunmadan aktarır.
+iOS veya iPadOS 16 ya da daha yeni bir sürüm ve IPA dosyasını yükleyecek bir araç gerekir. iosdpi, Safari’de ve Wi-Fi proxy’sini kullanan uygulamalarda çalışır. Hücresel veriyi kapsamaz ve IP adresinizi gizlemez.
 
-iOS'un ağ başına proxy ayarına bağlı olduğundan, yalnızca yapılandırdığınız
-Wi-Fi ağını ve yalnızca sistem proxy'sine uyan uygulamaları etkiler. Hücresel
-trafik proxy üzerinden gönderilmez.
+## Üç adımda bağlanın
 
-## Gereksinimler ve Derleme
+1. iosdpi’yi açın, **Başlat**’a dokunun ve **Çalışıyor** durumunu bekleyin. Safari’ye geçmeden önce arka planda çalışmayı açın. Uygulama her açıldığında bu ayar sıfırlanır.
+2. **Ayarlar → Wi-Fi → ⓘ → Proxy’yi Yapılandır → Elle** yolunu izleyin. Aşağıdaki bilgileri girip kaydedin.
 
-Proje yapılandırmasından doğrulanmıştır (`ios/project.yml`, CI iş akışı):
+   | Sunucu | HTTP portu | Kimlik doğrulama |
+   | :--- | :--- | :--- |
+   | `127.0.0.1` | `8080` | Kapalı |
 
-- **iOS 16.0+** dağıtım hedefi; iPhone ve iPad; Swift 5.9 dil modu; uygulama
-  hedefine doğrudan derlenen C11 motoru.
-- Katmanlı uygulama simgesi için **macOS'ta Xcode 26+ ve XcodeGen 2.45.1+** gerekir.
-  `.xcodeproj` yerel olarak oluşturulur. CI, Xcode 27 kullanır.
-- **Ücretli geliştirici hesabı veya entitlement gerekmez.** Uygulama hedefi,
-  ücretsiz bir Apple ID ile yandan yüklenebilmesi (ör. Sideloadly / AltStore /
-  SideStore) için bilerek imzasız (`CODE_SIGNING_ALLOWED=NO`) yapılandırılmıştır;
-  bu araçlar IPA'yı makinenizde yeniden imzalar. VPN/Network Extension yoktur, App
-  Group yoktur ve `audio` dışında arka plan modu yoktur (yalnızca isteğe bağlı
-  canlı tutma tarafından kullanılır).
+   Portu değiştirdiyseniz uygulamada gösterilen değeri kullanın.
 
-Uygulamayı derleyin:
+3. Safari’de bir sayfa açın. Yüklenmezse iosdpi’de **Test**’e dokunup ön ayarları karşılaştırın. Önce **TLS + TCP Split** seçeneğini deneyin.
 
-```sh
-cd ios
-brew install xcodegen
-xcodegen generate        # creates ios/iosdpi.xcodeproj (gitignored)
-# Open iosdpi.xcodeproj in Xcode, select scheme "iosdpi", and run to your device.
-```
+> [!IMPORTANT]
+> **iosdpi’yi durdurmadan önce**
+> Wi-Fi proxy ayarını eski hâline getirin. Bu genellikle **Kapalı** seçeneğidir. Aksi hâlde Safari bağlantıyı kaybedebilir.
 
-İmzasız sürüm derlemesi (CI'ın yaptığı):
+**Yerel siteler için istisna mı gerekiyor?** PAC istisnaları için [otomatik kurulumu](INSTALL.md#optional-automatic-setup) seçin. Test başarılı olduğu hâlde Safari takılıyorsa tekrar Elle seçeneğini deneyin.
 
-```sh
-xcodebuild -project iosdpi.xcodeproj -scheme iosdpi -sdk iphoneos \
-  -configuration Release -derivedDataPath build \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
-```
+## Daha fazla bilgi
 
-Bundle ID `com.iosdpi.app`'dir (`PRODUCT_BUNDLE_IDENTIFIER`); yandan yükleme
-için kendi kimliğiniz gerekiyorsa üretmeden önce `ios/project.yml` içinde
-değiştirin.
+[Ayarlar ve ön ayarlar](SETTINGS.md) · [Gizlilik](PRIVACY.md) · [Derleme ve test](BUILDING.md) · [Mimari](ARCHITECTURE.md) · [Performans ölçümleri](BENCHMARKS.md) · [Sorun bildir](https://github.com/il1rian/iosdpi/issues)
 
-C çekirdeğini Xcode olmadan derleyin/test edin (Linux veya macOS; `clang`, `make`
-ve `python3` gerekir):
+## Benzer projeler
 
-```sh
-make -C core test     # full C test suite (release, -Werror)
-make -C core asan     # same suite under ASan+UBSan
-```
+- [ByeDPI](https://github.com/hufrea/byedpi)
+- [GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI)
+- [ByeByeDPI](https://github.com/romanvht/ByeByeDPI)
 
-Linux için isteğe bağlı [sayfa yükleme testi](ARCHITECTURE.md#linux-page-benchmark), curl ve Playwright
-Chromium ile yetişkin siteleri dahil Türkiye listesindeki 12 adresi açar.
+---
 
-iOS uygulamasının kendisi, Xcode/XcodeGen'li macOS veya GitHub Actions gerektirir.
+**Geliştirici [@il1rian](https://github.com/il1rian)**
 
-## iOS'ta Kullanım
+iOS uygulamasını ve C ile yazılan proxy motorunu sıfırdan geliştirdim. Başka projelerin uygulama veya motor kodunu kullanmadım.
 
-1. iosdpi’de **Başlat**’a dokunun. Safari için arka planda çalışmayı açın
-   ve etkin olduğunu doğrulayın. Uygulama her açıldığında bu ayar sıfırlanır.
-2. **Ayarlar → Wi-Fi → (i) → Proxy’yi Yapılandır → Elle** yolunu izleyin.
-   Sunucu olarak `127.0.0.1` ve iosdpi’de gösterilen **HTTP portunu** (varsayılan
-   `8080`) girin. Kimlik doğrulamayı kapalı bırakıp kaydedin. Her ağ için tekrarlayın.
-3. Safari’de bir site açıp iosdpi bağlantı sayacını kontrol edin. Strateji testi
-   doğrudan HTTP proxy’sini kullanır. Test başarılıyken Safari otomatik ayarda
-   takılırsa aynı ön ayarla elle yapılandırmayı deneyin.
-4. iosdpi’yi durdurmadan önce **Proxy’yi Yapılandır → Kapalı** seçeneğini seçin.
-   Elle ayarda PAC istisnaları ve DIRECT yedeği yoktur.
-
-**İsteğe bağlı otomatik ayar.** PAC istisnaları için Otomatik’i seçip uygulamadaki
-PAC URL’sini yapıştırın (varsayılan `http://127.0.0.1:8081/proxy.pac`).
-Noktasız adlar, `*.local` ve 10.x.x.x ile 192.168.x.x IP adresleri doğrudan
-bağlanır. İç ağ adlarının harici DNS sunucularına gönderilmemesi için önce
-ilgili alan adı son eklerini istisnalara ekleyin.
-
-Ana ekranda göründükleri sırada isteğe bağlı uygulama özellikleri:
-
-- **Strateji**: beş ön ayar (`None`, `TLS Record Split`, `TLS + TCP Split`,
-  `TTL Disorder + Fast Retransmit`, `Aggressive`). Uygulama `TLS + TCP Split` ile
-  başlar. Ön ayar değiştirmek yeni bağlantılara hemen uygulanır. (Ön ayar adları
-  her zaman İngilizce gösterilir; C çekirdeğinden gelirler.)
-- **Özel ayar**: ince taneli düğmeler (TTL değeri/gecikmesi, parça gecikmesi, TCP
-  bölme sayısı, TLS kayıt sayısı, bölme ofseti — `0` = otomatik/SNI orta noktası,
-  ilk-bekleme süresi, dolgu hedefi, Host-karıştırma anahtarları, MSG_OOB, ayrıntılı
-  günlük kaydı, dinleyici portları, PAC atlama sonek listesi). Kaydetmek ön ayarı
-  Custom olarak işaretler ve port değişikliklerinin bağlanması için motoru yeniden
-  başlatır. Özel ayar paylaşılabilir: "Yapılandırmayı paylaş" altında **Paylaşım
-  Bağlantısını Kopyala / JSON'u Kopyala** ve başka bir cihazda **Yapılandırmayı İçe
-  Al…** (yapıştır → Doğrula → Uygula).
-- **DNS**: Sistem Varsayılanı veya Cloudflare (`https://1.1.1.1/dns-query`), Google
-  (`https://8.8.8.8/dns-query`), Quad9 (`https://9.9.9.9/dns-query`), AdGuard
-  (`https://94.140.14.14/dns-query`) için DoH ön ayarları ya da özel bir uç nokta
-  (DoH `https://…` URL'si veya UDP `IP[:port]` / `[IPv6][:port]`). Değiştirme DNS
-  önbelleğini hemen temizler. Portlar 1024–65535 arasında ve tümü birbirinden
-  farklı olmalıdır.
-- **Arka plan canlı tutma** (varsayılan olarak kapalı): diğer uygulamaları
-  kullanırken iOS'un proxy'yi askıya alma olasılığını azaltmak için sessiz bir ses
-  döngüsü çalar. Müziğinizle karışır (sesini kısmaz) ve istediğiniz zaman
-  kapatılabilir. Olmadan, iOS uygulamayı arka planda askıya alabilir ve bağlantılar
-  siz dönene kadar takılı kalır.
-- **Canlı istatistikler / Canlı günlük**: bağlantı/bayt/eşzamanlılık dışı bırakma
-  sayaçları ve motor günlüğü (ayrıntılı mod TRACE/DEBUG ekler, sunucudan ilk baytların geliş süresi dahil). Araç çubuğundaki
-  paylaş düğmesi bir tanılama paketi kopyalar (durum, istatistikler, son 50 günlük
-  satırı).
-
-## Mimari özeti
-
-- `core/` — taşınabilir C11 motoru: HTTP-proxy, SOCKS5 ve PAC dinleyicilerine
-  hizmet veren tek bir olay döngüsü iş parçacığı (Apple platformlarında kqueue,
-  diğer yerlerde `poll`); işçi iş parçacıklarında asenkron DNS (sistem/UDP/DoH);
-  ilk yükü arabelleğe alan, Aşama A yeniden yazmalarını (TLS kayıt bölme, RFC 7685
-  dolgusu, HTTP Host karıştırma) ve Aşama B segmentasyonunu (TCP bölme, düşük TTL
-  tuzağı + hızlı yeniden iletim kuyruğu, isteğe bağlı `MSG_OOB`) uygulayan ve
-  ardından aktaran bağlantı başına bir tünel.
-- `ios/` — SwiftUI uygulaması (tek hedef/şema `iosdpi`): `AppModel` durumu,
-  tek Swift→C arayüzü olarak `CoreBridge` (yaşam döngüsü, günlük halkası,
-  `URLSession` üzerinden DoH), ön ayar/özel ayar arayüzü, strateji test edici,
-  yapılandırma paylaşımı, sessiz sesli canlı tutma. `Localizable.xcstrings` ile
-  yerelleştirilmiştir (İngilizce kaynak; Rusça, Basitleştirilmiş Çince ve Türkçe
-  çeviriler). NetworkExtension/VPN kodu yoktur.
-- Testler: `make -C core test|asan` ile 8 C paketi, ayrıca bağımsız Swift
-  yapılandırma testleri ve CI/QA betiklerinde statik iOS doğrulaması.
-
-Tam yaşam döngüsü, paket düzeyinde ayrıntılar ve gözlemlenen sınırlamalar için
-[`ARCHITECTURE.md`](ARCHITECTURE.md)'ye; katkıda bulunan sözleşmesi için
-[`AGENTS.md`](../AGENTS.md)'ye bakın.
-
-## Bilinen sınırlamalar / notlar
-
-Geçerli uygulamanın gerçek kapsamı:
-
-- **Yalnızca Wi-Fi + proxy'ye uyan uygulamalar.** Hücresel trafik PAC'yi asla
-  kullanmaz. Kendi ağ yığınına sahip, sertifika sabitlemesi (certificate pinning)
-  kullanan veya sistem proxy'sini yok sayan uygulamalar iosdpi'yi tamamen bypass
-  eder (beklenen davranış; Safari ve sıradan uygulamalar temsilî testtir).
-- **Çözme/MITM yok.** Motor TCP bayt akışlarını iletir; TLS'i asla sonlandırmaz.
-  Stratejiler bir TCP bağlantısının açılış baytlarına (ClientHello / ilk HTTP
-  isteği) etki eder; bu nedenle yalnızca bu ilk baytlara odaklanan DPI'a karşı
-  yardımcı olurlar.
-- **Yalnızca TCP.** HTTP proxy (CONNECT ve `http://` mutlak URI; HTTP dinleyicisine
-  gelen origin-form istekleri reddedilir), SOCKS5 CONNECT (kimlik doğrulamasız;
-  UDP/BIND yok) ve loopback HTTP üzerinden PAC. QUIC/UDP iletimi yoktur.
-- **iOS arka plan sınırlamaları.** Sesli canlı tutma olmadan iOS, uygulamayı arka
-  planda askıya alır ve proxy'li bağlantılar takılır. Canlı tutma, App Store
-  mekanizması değil, yandan yüklemeye yönelik bir geçici çözümdür.
-- **ClientHello birleştirme sınırları.** İlk TLS kaydı el sıkışma başlığını
-  içeriyorsa vekil sunucu birden fazla kaydı birleştirebilir. Çok büyük
-  veya eksik iletiler SNI dikkate alınarak bölünmeden aktarılabilir.
-- **Port/loopback kısıtlamaları.** Dinleyiciler uygulamada `127.0.0.1`'e bağlanır
-  (portlar 1024–65535, birbirinden farklı); PAC dosyası her zaman
-  `PROXY 127.0.0.1:<HTTP port>; DIRECT` döndürür. Özel ayarda yapılan ayarlar
-  (ayar değerleri, PAC atlama, canlı tutma) uygulama başlatmaları arasında
-  kalıcı değildir — yalnızca portlar, DNS seçimi ve test URL'leri kalıcıdır.
-- **İmzasız/yan yüklemeli derleme.** CI, yandan yükleme araçlarıyla yeniden
-  imzalanması amaçlanan imzasız bir IPA üretir; bu depoda App Store derlemesi
-  yoktur.
-
-## Lisans
-
-Apache License, Sürüm 2.0 altında lisanslanmıştır — bkz. [`LICENSE`](../LICENSE).
+[GPL-3.0-only](../LICENSE) · [Atıf](../NOTICE)

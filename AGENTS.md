@@ -23,7 +23,8 @@ low-TTL decoy + fast-retransmit tail, HTTP Host mixing, optional `MSG_OOB`),
 then relays both directions untouched. The SwiftUI app (`ios/`, iOS 16+, no
 entitlements/NetworkExtension/VPN) owns lifecycle, presets/custom tuning, DNS
 selection, logs/stats, a preset tester, config export/import, and opt-in
-silent-audio keep-alive. Use is via Wi-Fi **Configure Proxy → Automatic** →
+silent-audio keep-alive. Wi-Fi setup recommends **Configure Proxy → Manual**
+(server `127.0.0.1`, live HTTP port, authentication off). Automatic uses the
 PAC URL (`http://127.0.0.1:8081/proxy.pac` default). Apps ignoring the system
 proxy and all cellular traffic bypass it entirely.
 
@@ -56,16 +57,17 @@ ios/App/ContentView.swift      Main Form: status/ports/stats/strategy/DNS/keep-a
 ios/App/CustomTuningView.swift Draft tuning editor + share/import; Save -> commitCustomTuning (restart)
 ios/App/ConfigExport.swift     ShareableConfig: iosdpi:// links + JSON, resilient decode, strict validate
 ios/App/StrategyTester.swift   Sequential preset tester via live update + URLSession through HTTP proxy; TesterRegionList (TR/RU/CN x12: 2 controls + 10 blocked)
-ios/App/SetupGuideView.swift   Wi-Fi steps (Configure Proxy -> Automatic -> PAC URL) + copyable values
+ios/App/SetupGuideView.swift   Manual Wi-Fi setup first, optional Automatic PAC, copyable values
 ios/App/BackgroundKeepAlive.swift  Silent AVAudioPlayerNode loop (.playback/.mixWithOthers)
 ios/App/LogConsoleView.swift   Monospace log viewer (copy/clear/autoscroll)
 ios/App/LiquidGlassStyle.swift Haptics, onChangeCompat, CopyableValueRow, FloatingControlBar (glass iOS26+)
 docs/README.*.md               README translations mirroring root README.md (en/ru/zh-Hans/tr); keep in sync; docs/iosdpi_banner.svg = README banner
 .github/workflows/ios-build.yml macos-15 ASan + swiftc config tests; xcode-27 xcodegen unsigned IPA (30d artifact)
 tools/qa-all.sh                Gate: contracts, LF, mock compile, ASan, release, validate-ios.py
-tools/validate-ios.py          Static iOS/project/workflow/bridge checks (92; PyYAML; never compiles Swift)
+tools/validate-ios.py          Static iOS/project/workflow/bridge checks (133; PyYAML; never compiles Swift)
 tools/check-contracts.sh, check-lf.sh, check-syntax.sh, env-check.sh  Header/LF/syntax/toolchain checks
 tools/proxy_standalone.c       Manual Linux runner for the core (build it yourself; the binary is gitignored)
+tools/benchmark.py            Linux curl + Playwright Turkey A/B harness; --pac browser timing, --check-pac offline routes
 tools/make-icon.py             Regenerates AppIcon-1024.png; tools/config-export-tests/main.swift = swiftc config tests
 ```
 
@@ -76,8 +78,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
 1. **Start** → `AppModel.buildConfig()` → `CoreBridge.startAsync` (serial
    `lifecycleQueue`, off-main) → `dpicore_create/start` spawns engine thread:
    HTTP 8080 / SOCKS5 10808 / PAC 8081 on `bind_addr`.
-2. iOS fetches PAC; `pac.c` returns `DIRECT` for plain hosts, `127.*`,
-   `localhost`, `10/8`, `192.168/16`, `*.local`, configured bypass suffixes;
+2. Manual connects directly to the HTTP listener. Only Automatic fetches PAC.
+   `pac.c` returns `DIRECT` for plain hosts, `127.*`,
+   `localhost`, literal `10/8` and `192.168/16` IPv4 addresses, `*.local`, configured bypass suffixes;
    else `PROXY 127.0.0.1:<http_port>; DIRECT`.
 3. Apps CONNECT (HTTPS) or send `http://` absolute-URI via HTTP listener, or
    SOCKS5 CONNECT. Listener `loop_del`s fd, captures post-header `prebuf`,
@@ -136,6 +139,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   and capture `prebuf`; otherwise freed conn structs get dispatched.
 - **DoH anti-loop**: `DoHResolver` session must keep
   `connectionProxyDictionary = [:]`, else DoH loops through the Wi-Fi proxy.
+- **PAC must not resolve names.** Never call `isInNet` or `dnsResolve`
+  on a hostname. Dotted intranet names outside `*.local` need explicit
+  bypass suffixes for DIRECT. Preserve the numeric LAN checks.
 - **PAC hardcodes loopback**: fallback is `PROXY 127.0.0.1:<http_port>; DIRECT`
   regardless of `bind_addr`. App always binds `127.0.0.1`, forces all listeners
   on; LAN bind is C-API/test-only.
@@ -159,7 +165,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   interruption/session-failure state always reaches the UI.
 - **`io_timeout_ms`**: `uint16_t`, default/max **65535 ms** (0→65535).
   Listener handshake timers are absolute one-shot deadlines from accept;
-  tunnel idle timers refresh on traffic.
+  tunnel idle timers refresh in place on the loop thread under timer_lock.
+  Preserve heap ordering in both directions when live timeouts change.
+  Unchanged fd interest masks need no loop wake.
 - **Event-loop backends**: `DPI_HAVE_KQUEUE` is defined only when
   `__APPLE__ && !DPI_FORCE_POLL`; CI's second Darwin run
   (`EXTRA_DEFS=-DDPI_FORCE_POLL`) genuinely exercises the poll backend on
@@ -173,6 +181,9 @@ Deep internals: `docs/ARCHITECTURE.md`. Compact flow:
   the TTL fast-retransmit tail (storage cap `DPI_MAX_DESYNC_CHUNKS` = 12).
 - **Origin-form rejected**: parser accepts origin-form via `Host:`, listener
   400s it. Only CONNECT + absolute-URI tunnel. `https://` absolute-URI → 400.
+- **Verbose timing**: a tunnel logs one opening summary on first server
+  bytes or close without a reply. This excludes browser PAC time and does
+  not measure HTTP TTFB inside TLS.
 - **Stats approximate**: `tls_rec_split_applied` = staged buffer actually
   contains >1 TLS record, `desync_applied` = Stage A transform or >1 segment
   (sniffed kind alone does not count), bytes flushed to core stats at close.

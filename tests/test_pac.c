@@ -171,6 +171,12 @@ static void test_pac_listener(void) {
     T_CHECK(strstr(buf, "HTTP/1.1 200") != NULL);
     T_CHECK(strstr(buf, "application/x-ns-proxy-autoconfig") != NULL);
     T_CHECK(strstr(buf, "function FindProxyForURL(url, host)") != NULL);
+    /* Name resolution belongs to the proxy, including in DoH mode. */
+    T_CHECK(strstr(buf, "isInNet") == NULL);
+    T_CHECK(strstr(buf, "dnsResolve") == NULL);
+    T_CHECK(strstr(buf, "isResolvable") == NULL);
+    T_CHECK(strstr(buf, "10\\.|192\\.168\\.") != NULL);
+    T_CHECK(strstr(buf, "ip.length == 4") != NULL);
     T_CHECK(strstr(buf, "PROXY 127.0.0.1:18080; DIRECT") != NULL);
     T_CHECK(strstr(buf, "dnsDomainIs(host, \".example.com\")") != NULL);
     T_CHECK(strstr(buf, "host == \"example.com\"") != NULL);

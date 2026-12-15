@@ -385,34 +385,6 @@
         }
       }
     },
-    "A successful load means HTTP/HTTPS traffic is flowing through the local proxy. Then use Strategy Tester to compare presets.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A successful load means HTTP/HTTPS traffic is flowing through the local proxy. Then use Strategy Tester to compare presets."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Успешная загрузка означает, что трафик HTTP/HTTPS идёт через локальный прокси. Затем сравните пресеты с помощью тестера стратегий."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "加载成功表示 HTTP/HTTPS 流量正在通过本地代理传输。然后使用策略测试器比较预设。"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Başarılı yükleme, HTTP/HTTPS trafiğinin yerel proxy üzerinden aktığını gösterir. Ardından ön ayarları Strateji Testi ile karşılaştırın."
-          }
-        }
-      }
-    },
     "Active": {
       "localizations": {
         "en": {
@@ -773,6 +745,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ses oturumu başarısız oldu: %@"
+          }
+        }
+      }
+    },
+    "Automatic proxy (optional)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic proxy (optional)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматическая настройка (необязательно)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动代理（可选）"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik proxy (isteğe bağlı)"
           }
         }
       }
@@ -2421,6 +2421,34 @@
         }
       }
     },
+    "For PAC bypass rules, choose Automatic and paste this URL.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For PAC bypass rules, choose Automatic and paste this URL."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для использования исключений PAC выберите «Автоматически» и вставьте этот URL."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需使用 PAC 绕过规则，请选择“自动”并粘贴此 URL。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PAC istisnalarını kullanmak için Otomatik’i seçin ve bu URL’yi yapıştırın."
+          }
+        }
+      }
+    },
     "Guide": {
       "localizations": {
         "en": {
@@ -2749,6 +2777,34 @@
         }
       }
     },
+    "If Strategy Tester passes but Safari stalls on Automatic, try Manual with the same preset.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If Strategy Tester passes but Safari stalls on Automatic, try Manual with the same preset."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если тест стратегии проходит, но Safari зависает в автоматическом режиме, выберите ручную настройку с тем же пресетом."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果策略测试通过，但 Safari 在自动模式下卡住，请保持预设不变，改用手动模式。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strateji testi başarılı olduğu hâlde Safari otomatik ayarda takılıyorsa aynı ön ayarla elle yapılandırmayı deneyin."
+          }
+        }
+      }
+    },
     "Import Config…": {
       "localizations": {
         "en": {
@@ -3053,6 +3109,62 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bölge listesini yükle"
+          }
+        }
+      }
+    },
+    "Manual proxy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual proxy"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прокси вручную"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动代理"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elle proxy ayarı"
+          }
+        }
+      }
+    },
+    "Manual skips PAC bypass rules. Before stopping iosdpi, set Configure Proxy to Off to keep browsing.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual skips PAC bypass rules. Before stopping iosdpi, set Configure Proxy to Off to keep browsing."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В ручном режиме исключения PAC не действуют. Чтобы интернет продолжал работать, перед остановкой iosdpi выберите «Настроить прокси» → «Выкл.»."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动模式不使用 PAC 绕过规则。停止 iosdpi 前，请将“配置代理”设为“关闭”，以便继续浏览。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elle ayarda PAC istisnaları uygulanmaz. Gezinmeye devam etmek için iosdpi’yi durdurmadan önce Proxy’yi Yapılandır bölümünde Kapalı’yı seçin."
           }
         }
       }
@@ -5821,30 +5933,30 @@
         }
       }
     },
-    "Tap Configure Proxy, choose Automatic, and enter the PAC URL below.": {
+    "Tap Configure Proxy → Manual. Enter the server and HTTP port below, leave Authentication off, then tap Save.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tap Configure Proxy, choose Automatic, and enter the PAC URL below."
+            "value": "Tap Configure Proxy → Manual. Enter the server and HTTP port below, leave Authentication off, then tap Save."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Нажмите «Настроить прокси», выберите «Автоматически» и введите URL PAC ниже."
+            "value": "Выберите «Настроить прокси» → «Вручную». Введите сервер и HTTP-порт из раздела ниже, оставьте аутентификацию выключенной и нажмите «Сохранить»."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点击“配置代理”，选择“自动”，并输入下方的 PAC URL。"
+            "value": "点击“配置代理”→“手动”。输入下方的服务器和 HTTP 端口，保持“鉴定”关闭，然后点击“存储”。"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "'Proxy'yi Yapılandır'a dokunun, Otomatik'i seçin ve aşağıdaki PAC URL'sini girin."
+            "value": "Proxy’yi Yapılandır → Elle yolunu izleyin. Aşağıdaki sunucuyu ve HTTP portunu girin, kimlik doğrulamayı kapalı bırakın ve Kaydet’e dokunun."
           }
         }
       }
@@ -5957,34 +6069,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Uygulamayı değiştirince uygulama duruyor"
-          }
-        }
-      }
-    },
-    "The engine must be running before you enable the proxy. If the proxy is enabled while the engine is stopped, Safari will show a connection error.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The engine must be running before you enable the proxy. If the proxy is enabled while the engine is stopped, Safari will show a connection error."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Движок должен работать, прежде чем вы включите прокси. Если прокси включён при остановленном движке, Safari покажет ошибку подключения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启用代理前引擎必须正在运行。如果在引擎停止时启用代理，Safari 会显示连接错误。"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Proxy'yi etkinleştirmeden önce motor çalışıyor olmalıdır. Motor durmuşken proxy etkinse Safari bir bağlantı hatası gösterir."
           }
         }
       }
@@ -6433,34 +6517,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Önce doğrulayın, önizlemeyi kontrol edin, sonra uygulayın. Uygulama Kaydet gibi çalışır: Özel ön ayar olur ve motor çalışıyorsa yeniden başlatır."
-          }
-        }
-      }
-    },
-    "Values to copy": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Values to copy"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Значения для копирования"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可复制的值"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kopyalanacak değerler"
           }
         }
       }

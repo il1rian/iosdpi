@@ -321,6 +321,8 @@ static void mod_task(void *user) {
     struct mod_ctx *c = (struct mod_ctx *)user;
     char b = 'x';
 
+    T_CHECK_EQ(dpi_loop_mod(c->loop, c->fd, DPI_EV_READ), 0);
+    T_CHECK_EQ(dpi_loop_mod(c->loop, c->fd, 0), 0);
     T_CHECK_EQ(dpi_loop_mod(c->loop, c->fd, 0), 0);
     T_CHECK_EQ(write(c->peer_fd, &b, 1), 1);
 }
@@ -590,9 +592,9 @@ static void test_lifecycle(void) {
     T_CHECK_EQ(dpicore_start(NULL), -EINVAL);
     T_CHECK_EQ(dpicore_stop(NULL), -EINVAL);
     T_CHECK_EQ(dpicore_get_stats(NULL, &st), -EINVAL);
+    dpi_config_default(&cfg);
     T_CHECK_EQ(dpicore_update_config(NULL, &cfg), -EINVAL);
 
-    dpi_config_default(&cfg);
     cfg.http_port = 0;
     cfg.socks_port = 0;
     cfg.pac_port = 0;

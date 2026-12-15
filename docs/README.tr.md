@@ -31,8 +31,8 @@ aracı değişmezleri [`AGENTS.md`](../AGENTS.md) içinde yer alır.
 1. Uygulamada **Başlat**'a dokunursunuz. Yerleşik C motoru, `127.0.0.1` üzerinde üç
    dinleyici soketini bağlar: HTTP proxy (varsayılan `8080`), SOCKS5 (varsayılan
    `10808`) ve bir PAC sunucusu (varsayılan `8081`).
-2. Wi-Fi'yi PAC URL'sine yönlendirirsiniz (aşağıda). iOS sistem proxy'sine uyan
-   uygulamalar artık bağlantılarını `127.0.0.1:<HTTP port>` üzerinden gönderir.
+2. Wi-Fi proxy ayarını Elle seçtiğinizde sistem proxy’sini kullanan uygulamalar
+   `127.0.0.1:<HTTP port>` adresine bağlanır. Otomatik ayarda PAC betiği kullanılır.
 3. Her bağlantı için motor, ana makine adını çözer (sistem DNS'i, özel bir UDP DNS
    sunucusu veya DNS-over-HTTPS), hedefe kendi TCP bağlantısını açar, istemcinin
    ilk yükünü kısaca bekler, etkin stratejiyi yalnızca o ilk yüke uygular ve
@@ -87,31 +87,29 @@ make -C core test     # full C test suite (release, -Werror)
 make -C core asan     # same suite under ASan+UBSan
 ```
 
+Linux için isteğe bağlı [sayfa yükleme testi](ARCHITECTURE.md#linux-page-benchmark), curl ve Playwright
+Chromium ile yetişkin siteleri dahil Türkiye listesindeki 12 adresi açar.
+
 iOS uygulamasının kendisi, Xcode/XcodeGen'li macOS veya GitHub Actions gerektirir.
 
 ## iOS'ta Kullanım
 
-1. **Motoru uygulamada başlatın.** iosdpi'yi açın ve yüzen alt çubuktaki
-   **Başlat**'a dokunun. Durum **Çalışıyor** gösterene kadar bekleyin. (Ana ekranda
-   gösterilen portlar ve PAC URL'si — varsayılanlar HTTP `8080`, SOCKS5 `10808`,
-   PAC `8081` — aşağıda kullanılacak değerlerdir; PAC URL'sini uygulamadan kopyalayın.)
-2. **Wi-Fi proxy'sini yapılandırın.** **Ayarlar → Wi-Fi**'yi açın, ağınızın yanındaki
-   mavi **(i)**'ye dokunun, ardından **'Proxy'yi Yapılandır → Otomatik**'i seçin ve
-   adım 1'deki PAC URL'sini yapıştırın (varsayılan:
-   `http://127.0.0.1:8081/proxy.pac`). Proxy ayarını açın (gösteren iOS sürümlerinde
-   **Bitti/Kaydet**).
-   - Proxy etkinken gezinirken motor çalışıyor olmalıdır; durdurulursa proxy'ye
-     uyan uygulamalar bağlanamaz (PAC betiği `DIRECT`'e döner, ancak doğrudan
-     bağlantı DPI'ın engelleyebileceği şeyin ta kendisidir). Önce motoru başlatın,
-     sonra proxy'yi etkinleştirin.
-   - Aynı PAC URL'si kullandığınız her Wi-Fi ağı için yeniden girilmelidir.
-3. **Doğrulayın.** Safari'de `https://example.com` adresini açın. Yüklenirse trafik
-   akıyor demektir. Ardından, ön ayarları URL'lerinize karşı karşılaştırmak için
-   uygulama içi **Strateji Test Edici**'yi (alt çubuk **Test**) kullanın —
-   önceden hazırlanmış Türkiye / Rusya / Çin URL listelerini (2 kontrol
-   sitesi + 10 yaygın engelli site) yükleyebilir.
-4. **Durdurun / geri alın.** Uygulamada **Durdur**'a dokunun ve/veya Ayarlar'da
-   'Proxy'yi Yapılandır'ı **Kapalı**'ya geri alın. Her ağ için adım 2'yi tekrarlayın.
+1. iosdpi’de **Başlat**’a dokunun. Safari için arka planda çalışmayı açın
+   ve etkin olduğunu doğrulayın. Uygulama her açıldığında bu ayar sıfırlanır.
+2. **Ayarlar → Wi-Fi → (i) → Proxy’yi Yapılandır → Elle** yolunu izleyin.
+   Sunucu olarak `127.0.0.1` ve iosdpi’de gösterilen **HTTP portunu** (varsayılan
+   `8080`) girin. Kimlik doğrulamayı kapalı bırakıp kaydedin. Her ağ için tekrarlayın.
+3. Safari’de bir site açıp iosdpi bağlantı sayacını kontrol edin. Strateji testi
+   doğrudan HTTP proxy’sini kullanır. Test başarılıyken Safari otomatik ayarda
+   takılırsa aynı ön ayarla elle yapılandırmayı deneyin.
+4. iosdpi’yi durdurmadan önce **Proxy’yi Yapılandır → Kapalı** seçeneğini seçin.
+   Elle ayarda PAC istisnaları ve DIRECT yedeği yoktur.
+
+**İsteğe bağlı otomatik ayar.** PAC istisnaları için Otomatik’i seçip uygulamadaki
+PAC URL’sini yapıştırın (varsayılan `http://127.0.0.1:8081/proxy.pac`).
+Noktasız adlar, `*.local` ve 10.x.x.x ile 192.168.x.x IP adresleri doğrudan
+bağlanır. İç ağ adlarının harici DNS sunucularına gönderilmemesi için önce
+ilgili alan adı son eklerini istisnalara ekleyin.
 
 Ana ekranda göründükleri sırada isteğe bağlı uygulama özellikleri:
 
@@ -139,7 +137,7 @@ Ana ekranda göründükleri sırada isteğe bağlı uygulama özellikleri:
   kapatılabilir. Olmadan, iOS uygulamayı arka planda askıya alabilir ve bağlantılar
   siz dönene kadar takılı kalır.
 - **Canlı istatistikler / Canlı günlük**: bağlantı/bayt/eşzamanlılık dışı bırakma
-  sayaçları ve motor günlüğü (ayrıntılı mod TRACE/DEBUG ekler). Araç çubuğundaki
+  sayaçları ve motor günlüğü (ayrıntılı mod TRACE/DEBUG ekler, sunucudan ilk baytların geliş süresi dahil). Araç çubuğundaki
   paylaş düğmesi bir tanılama paketi kopyalar (durum, istatistikler, son 50 günlük
   satırı).
 
@@ -183,8 +181,9 @@ Geçerli uygulamanın gerçek kapsamı:
 - **iOS arka plan sınırlamaları.** Sesli canlı tutma olmadan iOS, uygulamayı arka
   planda askıya alır ve proxy'li bağlantılar takılır. Canlı tutma, App Store
   mekanizması değil, yandan yüklemeye yönelik bir geçici çözümdür.
-- **Tek kayıtlı ClientHello ayrıştırma.** Birden çok TLS kaydına bölünmüş
-  ClientHello'lar opak yükler olarak ele alınır (SNI farkında bölme yok).
+- **ClientHello birleştirme sınırları.** İlk TLS kaydı el sıkışma başlığını
+  içeriyorsa vekil sunucu birden fazla kaydı birleştirebilir. Çok büyük
+  veya eksik iletiler SNI dikkate alınarak bölünmeden aktarılabilir.
 - **Port/loopback kısıtlamaları.** Dinleyiciler uygulamada `127.0.0.1`'e bağlanır
   (portlar 1024–65535, birbirinden farklı); PAC dosyası her zaman
   `PROXY 127.0.0.1:<HTTP port>; DIRECT` döndürür. Özel ayarda yapılan ayarlar

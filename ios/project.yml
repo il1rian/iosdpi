@@ -7,10 +7,6 @@
 # (Sideloadly / AltStore / SideStore) working with a plain unsigned .ipa.
 name: iosdpi
 
-      - path: ../LICENSE
-        buildPhase: resources
-      - path: ../NOTICE
-        buildPhase: resources
 options:
   bundleIdPrefix: com.iosdpi
   deploymentTarget:
@@ -40,6 +36,10 @@ targets:
     sources:
       - path: ../core/src
       - path: App
+      - path: ../LICENSE
+        buildPhase: resources
+      - path: ../NOTICE
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.iosdpi.app

@@ -472,9 +472,13 @@ except Exception as exc:  # noqa: BLE001 - validator should report, not crash
     strings = {}
     fail(f"Localizable.xcstrings is valid JSON ({exc})")
 
-release = project["settings"]["base"]
-version = release["MARKETING_VERSION"]
-build = release["CURRENT_PROJECT_VERSION"]
+release = project.get("settings", {}).get("base", {})
+version = release.get("MARKETING_VERSION")
+build = release.get("CURRENT_PROJECT_VERSION")
+require({"../LICENSE", "../NOTICE"}.issubset(
+    entry.get("path") for entry in sources
+    if isinstance(entry, dict) and entry.get("buildPhase") == "resources"
+), "App includes license and attribution resources")
 require(f'return "{version}";' in engine_text and f'?? "{version}"' in appmodel
         and f'?? "{build}"' in appmodel, "Core version and Swift fallbacks match XcodeGen")
 help_keys = ["Help and links", "Releases", "Report an issue", "Developer on GitHub"]
